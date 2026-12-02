@@ -1,0 +1,418 @@
+{
+  "generator": "SpriteForge Top-Down Pipeline",
+  "version": "1.1.0",
+  "tileResolution": 32,
+  "assetCount": 41,
+  "assets": [
+    {
+      "relPath": "terrain/ash_ground.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 1,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "terrain/scrap_patch.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.284,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "terrain/iron_vein.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.303,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "terrain/coal_vein.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.286,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "terrain/crystal_vein.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.286,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/outpost_core.png",
+      "width": 384,
+      "height": 96,
+      "frames": 4,
+      "frameWidth": 96,
+      "frameHeight": 96,
+      "opaqueRatio": 0.875,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/conveyor.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.758,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/conveyor_mk2.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.758,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/miner.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.699,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/miner_mk2.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.699,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/smelter.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.717,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/assembler.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.717,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/generator.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.727,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/accumulator.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.621,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/storage.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.637,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/turret_base.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.586,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/turret_head.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.302,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/wall.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.855,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/splitter.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.688,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/merger.png",
+      "width": 64,
+      "height": 32,
+      "frames": 2,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.688,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/tunnel.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.621,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/inserter.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.286,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "machines/research_lab.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.68,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "entities/survivor.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.266,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "entities/drone_scout.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.271,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "entities/scrap_crawler.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.363,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "entities/drone_heavy.png",
+      "width": 128,
+      "height": 32,
+      "frames": 4,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.545,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/scrap.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.395,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/iron_ore.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.355,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/coal.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.355,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/energy_crystal.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.41,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/iron_plate.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.516,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/steel_plate.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.5,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/iron_gear.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.422,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/scrap_wire.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.406,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/circuit.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.516,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/ammo_round.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.406,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/piercing_ammo.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.406,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/repair_kit.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.508,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/power_cell.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.438,
+      "transparentBorderOk": true
+    },
+    {
+      "relPath": "items/defense_core.png",
+      "width": 32,
+      "height": 32,
+      "frames": 1,
+      "frameWidth": 32,
+      "frameHeight": 32,
+      "opaqueRatio": 0.469,
+      "transparentBorderOk": true
+    }
+  ]
+}
