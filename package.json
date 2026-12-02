@@ -1,0 +1,19 @@
+{
+  "name": "scrapline",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scrapline - Jogo web 2D top-down de Automação Industrial e Sobrevivência",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}
