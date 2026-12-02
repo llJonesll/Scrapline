@@ -1,7 +1,7 @@
 /**
- * Tech research, orbital cargo phase progression, telemetry rolling windows, and full world tick driver.
- * Game rules: `design/gdd/factory-systems.md`.
- * Architecture: `docs/architecture/architecture.md` (zero DOM dependencies).
+ * Tech research (including `tier_3_suit_uplink` shared inventory upgrade),
+ * Sector Stabilization Milestones, telemetry rolling windows, and full world tick driver.
+ * Zero DOM dependencies.
  */
 import {
   BUILDINGS,
@@ -22,11 +22,18 @@ import type {
   TechDef,
   WorldState,
 } from '../core/types';
+import { stepCombat } from './combat';
 import { stepPower } from './power';
 import { type SimulationHooks, stepSimulation } from './simulation';
-import { TELEMETRY_BUCKETS, consumeResources, hasResources } from './world';
+import {
+  TELEMETRY_BUCKETS,
+  consumeCombinedCoreResources,
+  hasCombinedCoreResources,
+  isPlayerNearCore,
+  isSuitUplinkUnlocked,
+} from './world';
 
-export const ROCKET_TIMER_SEC = 4.5;
+export const ROCKET_TIMER_SEC = 4.0;
 export const LAB_SCIENCE_MULT = 2;
 
 export function recordItemProduced(world: WorldState, item: ItemId, count: number): void {
@@ -142,8 +149,8 @@ export function unlockTechFromStockpile(
     if (missing > 0) remaining.push({ item: c.item, count: missing });
   }
 
-  if (!hasResources(world, remaining)) return false;
-  consumeResources(world, remaining);
+  if (!hasCombinedCoreResources(world, remaining)) return false;
+  consumeCombinedCoreResources(world, remaining);
   for (let i = 0; i < tech.cost.length; i++) {
     const req = tech.cost[i];
     prog[req.item] = req.count;
@@ -153,9 +160,6 @@ export function unlockTechFromStockpile(
   return true;
 }
 
-/**
- * Advances a Research Lab consuming needed active-tech items at 2x science efficiency.
- */
 export function stepResearchLab(
   world: WorldState,
   lab: BuildingEntity,
@@ -195,8 +199,7 @@ export function stepResearchLab(
   }
 
   const labSpeed = BUILDINGS.research_lab.speed ?? 2.0;
-  const rate =
-    labSpeed * (1 + lab.geoBonus) * config.craft_speed_mult.value * lab.clock * satisfaction;
+  const rate = labSpeed * config.craft_speed_mult.value * lab.clock * satisfaction;
   lab.craftProgress += rate * dt;
   transitionBuildingStatus(lab, 'working');
 
@@ -205,7 +208,6 @@ export function stepResearchLab(
     lab.inputBuffer[needed.item] = Math.max(0, (lab.inputBuffer[needed.item] ?? 0) - 1);
     recordItemConsumed(world, needed.item, 1);
 
-    // Research Labs grant 2x science efficiency per item
     prog[needed.item] = Math.min(needed.count, (prog[needed.item] ?? 0) + LAB_SCIENCE_MULT);
 
     let complete = true;
@@ -239,6 +241,12 @@ function checkPhaseCompletion(world: WorldState, events: SimulationAudioEvent[])
   world.phaseIndex += 1;
   world.phaseDelivered = {};
   events.push({ kind: 'launch' });
+
+  // Restore +250 Core HP upon completing each Sector Stabilization Milestone
+  const core = world.buildings[1];
+  if (core) {
+    core.hp = Math.min(core.maxHp, core.hp + 250);
+  }
 
   if (world.phaseIndex >= ORBITAL_PHASES.length) {
     world.victoryAchieved = true;
@@ -276,17 +284,31 @@ export function loadPhaseFromStockpile(
   const phase = getActiveOrbitalPhase(world);
   if (!phase) return 0;
 
+  const allowBag = isSuitUplinkUnlocked(world) || isPlayerNearCore(world, 8.0);
   let loaded = 0;
   for (let i = 0; i < phase.requirements.length; i++) {
     const req = phase.requirements[i];
     const cur = world.phaseDelivered[req.item] ?? 0;
-    const missing = Math.max(0, req.count - cur);
-    const avail = world.stockpile[req.item] ?? 0;
-    const take = Math.min(missing, avail);
-    if (take > 0) {
-      world.stockpile[req.item] = avail - take;
-      world.phaseDelivered[req.item] = cur + take;
-      loaded += take;
+    let missing = Math.max(0, req.count - cur);
+    if (missing <= 0) continue;
+
+    const inCore = world.stockpile[req.item] ?? 0;
+    const takeCore = Math.min(missing, inCore);
+    if (takeCore > 0) {
+      world.stockpile[req.item] = inCore - takeCore;
+      world.phaseDelivered[req.item] = (world.phaseDelivered[req.item] ?? 0) + takeCore;
+      missing -= takeCore;
+      loaded += takeCore;
+    }
+
+    if (missing > 0 && allowBag) {
+      const inBag = world.player.inventory[req.item] ?? 0;
+      const takeBag = Math.min(missing, inBag);
+      if (takeBag > 0) {
+        world.player.inventory[req.item] = inBag - takeBag;
+        world.phaseDelivered[req.item] = (world.phaseDelivered[req.item] ?? 0) + takeBag;
+        loaded += takeBag;
+      }
     }
   }
   if (loaded > 0) {
@@ -297,6 +319,10 @@ export function loadPhaseFromStockpile(
 
 export const FULL_SIM_HOOKS: SimulationHooks = {
   onPowerStep: stepPower,
+  onCombatStep: (w, cfg, dt, ev) =>
+    stepCombat(w, cfg, dt, ev, (worldState, scrapCount) =>
+      recordItemProduced(worldState, 'scrap', scrapCount)
+    ),
   onItemProduced: recordItemProduced,
   onItemConsumed: recordItemConsumed,
   onHubDelivered: handleHubDelivery,
@@ -304,10 +330,6 @@ export const FULL_SIM_HOOKS: SimulationHooks = {
   onTickEnd: advanceTelemetryTick,
 };
 
-/**
- * Advances the complete simulation (power, logistics, extraction, crafting, labs, telemetry) by 1 tick.
- * @example const events = tickWorld(world, config);
- */
 export function tickWorld(
   world: WorldState,
   config: GameConfig = DEFAULT_CONFIG

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultConfig } from '../../src/core/data';
-import { computeOverclockPower, computeSolarFactor, stepPower } from '../../src/game/power';
+import { HUB_ORIGIN, createDefaultConfig } from '../../src/core/data';
+import { computeOverclockPower, stepPower } from '../../src/game/power';
 import {
   getRollingRates,
   tickWorld,
@@ -8,135 +8,115 @@ import {
 } from '../../src/game/progression';
 import {
   createWorld,
-  hasAdjacentGeothermalVent,
   placeBuilding,
   setMachineClock,
-  tileIndex,
 } from '../../src/game/world';
 
-describe('power grid, overclocking, and tech progression', () => {
+describe('power grid, multi-fuel generators, overclocking, and tech progression', () => {
   it('applies c^1.6 overclock power scaling and linear craft speed boost', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
+    config.threat_mult.value = 0;
     const world = createWorld(300);
 
-    // Unlock Tier 4 Overclocking
     world.unlockedTechs = [
       'tier_1_logistics',
-      'tier_2_metallurgy',
-      'tier_3_electronics',
-      'tier_4_overclock',
+      'tier_2_fortification',
+      'tier_3_suit_uplink',
+      'tier_4_heavy_industry',
     ];
 
     const smelter = placeBuilding(world, 'smelter', 10, 10, 1, config, {
       recipeId: 'smelt_iron',
     }).entity!;
     expect(setMachineClock(world, smelter.id, 2.0)).toBe(true);
-
-    // Power draw at 2.0x clock is 3 * (2^1.6) = ~9.094 MW
     expect(computeOverclockPower(3, 2.0, true)).toBeCloseTo(3 * Math.pow(2, 1.6), 3);
 
     smelter.inputBuffer.iron_ore = 10;
-    // 1.5s craft at 2.0x clock = 0.75s (15 ticks)
     for (let t = 0; t < 16; t++) {
       tickWorld(world, config);
     }
 
-    expect(smelter.outputBuffer?.item).toBe('iron_ingot');
-    expect(smelter.outputBuffer?.count).toBe(1);
+    expect(smelter.outputBuffer?.item).toBe('iron_plate');
+    expect(smelter.outputBuffer?.count).toBeGreaterThanOrEqual(1);
     expect(world.power.demandedMw).toBeGreaterThan(8.5);
   });
 
   it('scales machine speed proportionally during power brownouts (eta = 0.5)', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
+    config.threat_mult.value = 0;
     const world = createWorld(301);
 
-    // Ensure clean terrain without geothermal resonance around test row
-    for (let y = 9; y <= 11; y++) {
-      for (let x = 9; x <= 20; x++) {
-        if (world.resources[tileIndex(x, y)] === 'geothermal_vent') {
-          world.resources[tileIndex(x, y)] = 'none';
-        }
-      }
-    }
-
-    // Hub supplies 20 MW; place 10 active constructors (4 MW each = 40 MW) -> 20 / 40 = 0.5 satisfaction
-    const constructors = [];
-    for (let i = 0; i < 10; i++) {
-      const c = placeBuilding(world, 'constructor', 10 + i, 10, 0, config, {
-        recipeId: 'press_plate',
+    // Outpost Core supplies 18 MW; place 9 active assemblers (4 MW each = 36 MW) -> 18 / 36 = 0.5 satisfaction
+    const assemblers = [];
+    for (let i = 0; i < 9; i++) {
+      const a = placeBuilding(world, 'assembler', 10 + i, 10, 0, config, {
+        recipeId: 'craft_gear',
       }).entity!;
-      c.inputBuffer.iron_ingot = 5;
-      constructors.push(c);
+      a.inputBuffer.iron_plate = 6;
+      assemblers.push(a);
     }
 
-    // Run 20 ticks (1.0s wall time): at full power (eta=1), 1.0s completes 1 plate; at eta=0.5, progress should be ~0.5
-    for (let t = 0; t < 20; t++) {
+    for (let t = 0; t < 24; t++) {
       tickWorld(world, config);
     }
 
     expect(world.power.satisfaction).toBeCloseTo(0.5, 2);
-    expect(constructors[0].outputBuffer).toBeNull();
-    expect(constructors[0].craftProgress).toBeCloseTo(0.5, 1);
+    expect(assemblers[0].outputBuffer).toBeNull();
+    expect(assemblers[0].craftProgress).toBeCloseTo(0.5, 1);
   });
 
-  it('charges accumulators in daylight and discharges cleanly during night', () => {
+  it('burns coal and emergency scrap in Generators and buffers surplus into Accumulators', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
+    config.threat_mult.value = 0;
     const world = createWorld(302);
-    world.unlockedTechs = ['tier_1_logistics', 'tier_2_metallurgy', 'tier_3_electronics'];
 
-    // 4 Solar panels (+56 MW peak at midday) + 1 Accumulator (180 MJ) + Hub (20 MW)
-    for (let i = 0; i < 4; i++) placeBuilding(world, 'solar_panel', 10 + i, 10, 0, config);
-    const acc = placeBuilding(world, 'accumulator', 14, 10, 0, config).entity!;
+    const gen = placeBuilding(world, 'generator', 10, 10, 0, config).entity!;
+    const acc = placeBuilding(world, 'accumulator', 12, 10, 0, config).entity!;
 
-    world.dayTime = 0.35; // Peak solar
-    expect(computeSolarFactor(world.dayTime)).toBeCloseTo(1.0, 2);
+    gen.inputBuffer.scrap = 2;
+    for (let i = 0; i < 6; i++) stepPower(world, config, 0.5);
+    expect(world.power.generatedMw).toBeCloseTo(18 + 25, 1);
+    expect(acc.energyMj).toBeGreaterThan(35);
 
-    for (let i = 0; i < 20; i++) stepPower(world, config, 0.5); // 10 seconds charge
-    expect(acc.energyMj).toBeGreaterThan(80);
-
-    // Switch to night (solar = 0) with 24 MW load (Hub gives 20 MW, deficit = 4 MW -> accumulator fills gap)
-    world.dayTime = 0.85;
-    expect(computeSolarFactor(world.dayTime)).toBe(0);
+    // Drain fuel and place heavy load -> accumulator discharges to maintain 100% satisfaction
+    gen.inputBuffer.scrap = 0;
+    gen.fuelTimer = 0;
     for (let i = 0; i < 8; i++) {
-      const s = placeBuilding(world, 'smelter', 10 + i, 12, 0, config, {
+      const s = placeBuilding(world, 'smelter', 10 + i, 14, 0, config, {
         recipeId: 'smelt_iron',
       }).entity!;
       s.status = 'working';
-      s.craftProgress = 0.2;
+      s.craftProgress = 0.3;
     }
 
-    const energyBeforeNight = acc.energyMj;
-    stepPower(world, config, 1.0);
+    const beforeMj = acc.energyMj;
+    stepPower(world, config, 0.5);
     expect(world.power.satisfaction).toBe(1.0);
-    expect(acc.energyMj).toBeLessThan(energyBeforeNight);
+    expect(acc.energyMj).toBeLessThan(beforeMj);
   });
 
-  it('grants +35% geothermal thermal resonance and unlocks techs + orbital phases + rolling telemetry', () => {
+  it('unlocks techs and completes Milestone 1 via conveyor delivery to Outpost Core', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
+    config.threat_mult.value = 0;
     const world = createWorld(303);
 
-    world.resources[tileIndex(15, 15)] = 'geothermal_vent';
-    const smelter = placeBuilding(world, 'smelter', 16, 15, 1, config, {
-      recipeId: 'smelt_iron',
-    }).entity!;
-    expect(hasAdjacentGeothermalVent(world, 16, 15)).toBe(true);
-    expect(smelter.geoBonus).toBeCloseTo(0.35, 3);
-
-    // Unlock Tier 1 from stockpile
+    world.stockpile.iron_plate = 30;
+    world.stockpile.iron_gear = 15;
+    world.stockpile.scrap_wire = 20;
     expect(unlockTechFromStockpile(world, 'tier_1_logistics')).toBe(true);
     expect(world.unlockedTechs).toContain('tier_1_logistics');
 
-    // Feed Phase 1 orbital requirements into Hub via belt
-    const feed = placeBuilding(world, 'belt_mk2', 30, 31, 1, config).entity!;
+    // Feed Milestone 1 requirements into Outpost Core at (HUB_ORIGIN - 1, HUB_ORIGIN + 1)
+    const feed = placeBuilding(world, 'belt_mk2', HUB_ORIGIN - 1, HUB_ORIGIN + 1, 1, config).entity!;
     const reqs: Array<[keyof typeof world.stockpile, number]> = [
-      ['iron_plate', 40],
-      ['iron_gear', 20],
-      ['copper_wire', 40],
-      ['concrete', 20],
+      ['iron_plate', 30],
+      ['iron_gear', 15],
+      ['ammo_round', 24],
+      ['repair_kit', 5],
     ];
     for (const [item, count] of reqs) {
       for (let i = 0; i < count; i++) {
@@ -148,9 +128,12 @@ describe('power grid, overclocking, and tech progression', () => {
     expect(world.orbitalLaunches).toBe(1);
     expect(world.phaseIndex).toBe(1);
 
-    smelter.inputBuffer.iron_ore = 2;
-    for (let t = 0; t < 30; t++) tickWorld(world, config);
+    const smelter = placeBuilding(world, 'smelter', 16, 15, 1, config, {
+      recipeId: 'smelt_iron',
+    }).entity!;
+    smelter.inputBuffer.iron_ore = 3;
+    for (let t = 0; t < 35; t++) tickWorld(world, config);
     const rates = getRollingRates(world);
-    expect(rates.producedPerMin.iron_ingot ?? 0).toBeGreaterThanOrEqual(1);
+    expect(rates.producedPerMin.iron_plate ?? 0).toBeGreaterThanOrEqual(1);
   });
 });

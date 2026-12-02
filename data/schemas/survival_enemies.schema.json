@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scrapline.local/schemas/survival_enemies.schema.json",
+  "title": "Scrapline Hostile Threat Archetypes",
+  "description": "Schema for data/survival_enemies.json mapping snake_case EnemyType keys to hostile unit stats.",
+  "type": "object",
+  "minProperties": 1,
+  "additionalProperties": false,
+  "patternProperties": {
+    "^[a-z0-9_]+$": {
+      "$ref": "#/$defs/enemy_def"
+    }
+  },
+  "$defs": {
+    "enemy_def": {
+      "type": "object",
+      "required": [
+        "id",
+        "max_hp",
+        "speed",
+        "damage",
+        "attack_cooldown",
+        "range",
+        "scrap_drop",
+        "min_night",
+        "threat_cost"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+        "max_hp": { "type": "number", "exclusiveMinimum": 0 },
+        "speed": { "type": "number", "exclusiveMinimum": 0 },
+        "damage": { "type": "number", "exclusiveMinimum": 0 },
+        "attack_cooldown": { "type": "number", "exclusiveMinimum": 0 },
+        "range": { "type": "number", "exclusiveMinimum": 0 },
+        "scrap_drop": { "type": "integer", "minimum": 1 },
+        "min_night": { "type": "integer", "minimum": 1 },
+        "threat_cost": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

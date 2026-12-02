@@ -103,15 +103,15 @@ describe('logistics simulation', () => {
 
     for (let t = 0; t < 80; t++) {
       if (northIn.slots.length === 0) northIn.slots.push({ item: 'iron_ore', progress: 1.0 });
-      if (southIn.slots.length === 0) southIn.slots.push({ item: 'copper_ore', progress: 1.0 });
+      if (southIn.slots.length === 0) southIn.slots.push({ item: 'scrap', progress: 1.0 });
       stepSimulation(world, config);
     }
 
     const ironCount = mergeOut.inventory.iron_ore ?? 0;
-    const copperCount = mergeOut.inventory.copper_ore ?? 0;
+    const scrapCount = mergeOut.inventory.scrap ?? 0;
     expect(ironCount).toBeGreaterThanOrEqual(6);
-    expect(copperCount).toBeGreaterThanOrEqual(6);
-    expect(Math.abs(ironCount - copperCount)).toBeLessThanOrEqual(2);
+    expect(scrapCount).toBeGreaterThanOrEqual(6);
+    expect(Math.abs(ironCount - scrapCount)).toBeLessThanOrEqual(2);
   });
 
   it('transports items across obstacles using paired underground tunnels and inserters', () => {

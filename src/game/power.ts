@@ -1,37 +1,29 @@
 /**
- * Power grid simulation: generation, overclock demand scaling, accumulator storage, and brownout satisfaction.
- * Game rules: `design/gdd/factory-systems.md`.
- * Architecture: `docs/architecture/architecture.md` (zero DOM dependencies).
+ * Power grid simulation: Outpost Core baseline reactor, multi-fuel generators
+ * (`power_cell` > `coal` > `scrap`), accumulator batteries, and brownout satisfaction.
+ * Zero DOM dependencies.
  */
 import {
   BUILDINGS,
   ITEMS,
+  isMinerType,
   isProcessorType,
   transitionBuildingStatus,
 } from '../core/data';
 import type { BuildingEntity, GameConfig, ItemId, WorldState } from '../core/types';
 import { getWorldBuildingLists } from './world';
 
-export const SOLAR_DAY_FRACTION = 0.7;
+export const SOLAR_DAY_FRACTION = 0.72;
 export const IDLE_POWER_FRACTION = 0.05;
 export const OVERCLOCK_EXPONENT = 1.6;
-export const SOLAR_ACTIVE_THRESHOLD = 0.02;
 const DEFAULT_ACC_CAPACITY_MJ = 180;
 const DEFAULT_ACC_RATE_MW = 15;
 
-/**
- * Computes normalized solar irradiance in `[0, 1]` for a given `dayTime` in `[0, 1)`.
- * @example computeSolarFactor(0.35) // ~1.0 (midday peak)
- */
 export function computeSolarFactor(dayTime: number): number {
   if (dayTime < 0 || dayTime >= SOLAR_DAY_FRACTION) return 0;
   return Math.sin(Math.PI * (dayTime / SOLAR_DAY_FRACTION));
 }
 
-/**
- * Computes power draw in MW using non-linear `clock^1.6` scaling when active, or 5% idle standby.
- * @example computeOverclockPower(3, 2.0, true) // ~9.094 MW
- */
 export function computeOverclockPower(baseMw: number, clock: number, isActive: boolean): number {
   if (baseMw <= 0) return 0;
   if (!isActive) return baseMw * IDLE_POWER_FRACTION;
@@ -39,7 +31,7 @@ export function computeOverclockPower(baseMw: number, clock: number, isActive: b
 }
 
 function isAttemptingWork(b: BuildingEntity): boolean {
-  if (b.type === 'miner_mk1' || b.type === 'miner_mk2') {
+  if (isMinerType(b.type)) {
     return b.status !== 'no_resource' && b.status !== 'output_full';
   }
   if (isProcessorType(b.type)) {
@@ -48,15 +40,20 @@ function isAttemptingWork(b: BuildingEntity): boolean {
   if (b.type === 'inserter') {
     return b.inserterItem !== null || b.inserterProgress > 0 || b.status === 'working';
   }
+  if (b.type === 'turret') {
+    return b.status === 'working' || b.muzzleTimer > 0;
+  }
   if (b.type === 'research_lab') {
     return b.status === 'working' || b.status === 'no_power';
   }
   return false;
 }
 
+const FUEL_PRIORITY: readonly ItemId[] = ['power_cell', 'coal', 'scrap'];
+
 function consumeGeneratorFuel(b: BuildingEntity, generatesMw: number, fallbackSec: number): number {
-  for (const k in b.inputBuffer) {
-    const item = k as ItemId;
+  for (let i = 0; i < FUEL_PRIORITY.length; i++) {
+    const item = FUEL_PRIORITY[i];
     const count = b.inputBuffer[item] ?? 0;
     if (count < 1) continue;
     const def = ITEMS[item];
@@ -67,9 +64,6 @@ function consumeGeneratorFuel(b: BuildingEntity, generatesMw: number, fallbackSe
   return 0;
 }
 
-/**
- * Evaluates grid supply, demand, accumulator charge/discharge, and updates `world.power` in place.
- */
 export function stepPower(world: WorldState, config: GameConfig, dt: number): void {
   const powerMult = config.power_output_mult.value;
   const solarFactor = computeSolarFactor(world.dayTime);
@@ -88,7 +82,7 @@ export function stepPower(world: WorldState, config: GameConfig, dt: number): vo
     const def = BUILDINGS[b.type];
     if (!def) continue;
 
-    if (b.type === 'orbital_hub') {
+    if (b.type === 'outpost_core') {
       const gen = def.generates_mw * powerMult;
       generatedMw += gen;
       b.activePowerMw = gen;
@@ -96,29 +90,7 @@ export function stepPower(world: WorldState, config: GameConfig, dt: number): vo
       continue;
     }
 
-    if (b.type === 'solar_panel') {
-      const gen = def.generates_mw * solarFactor * powerMult;
-      generatedMw += gen;
-      b.activePowerMw = gen;
-      transitionBuildingStatus(b, solarFactor > SOLAR_ACTIVE_THRESHOLD ? 'working' : 'idle');
-      continue;
-    }
-
-    if (b.type === 'geothermal_plant') {
-      const onVent = world.resources[b.y * world.size + b.x] === 'geothermal_vent';
-      if (onVent) {
-        const gen = def.generates_mw * powerMult;
-        generatedMw += gen;
-        b.activePowerMw = gen;
-        transitionBuildingStatus(b, 'working');
-      } else {
-        b.activePowerMw = 0;
-        transitionBuildingStatus(b, 'no_resource');
-      }
-      continue;
-    }
-
-    if (b.type === 'coal_generator') {
+    if (b.type === 'generator') {
       if (b.fuelTimer > 0) {
         b.fuelTimer = Math.max(0, b.fuelTimer - dt);
         if (b.fuelTimer < 1e-6) b.fuelTimer = 0;
@@ -127,7 +99,7 @@ export function stepPower(world: WorldState, config: GameConfig, dt: number): vo
         const burnSec = consumeGeneratorFuel(
           b,
           def.generates_mw,
-          def.fuel_burn_seconds ?? 4.0
+          def.fuel_burn_seconds ?? 5.0
         );
         if (burnSec > 0) {
           b.fuelTimer += burnSec;

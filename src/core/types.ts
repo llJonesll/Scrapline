@@ -1,56 +1,48 @@
 export type Direction = 0 | 1 | 2 | 3; // 0: North, 1: East, 2: South, 3: West
 
 export type ItemId =
+  | 'scrap'
   | 'iron_ore'
-  | 'copper_ore'
   | 'coal'
-  | 'stone'
-  | 'quartz'
-  | 'iron_ingot'
-  | 'copper_ingot'
-  | 'concrete'
-  | 'glass_crystal'
-  | 'steel_beam'
-  | 'silicon_wafer'
+  | 'energy_crystal'
   | 'iron_plate'
+  | 'steel_plate'
+  | 'power_cell'
   | 'iron_gear'
-  | 'copper_wire'
+  | 'scrap_wire'
   | 'circuit'
-  | 'rotor'
-  | 'modular_frame'
-  | 'processor'
-  | 'quantum_core';
+  | 'ammo_round'
+  | 'piercing_ammo'
+  | 'repair_kit'
+  | 'defense_core';
 
 export type BuildingId =
   | 'belt_mk1'
   | 'belt_mk2'
-  | 'belt_mk3'
   | 'tunnel'
   | 'splitter'
   | 'merger'
   | 'inserter'
   | 'storage'
-  | 'miner_mk1'
+  | 'miner'
   | 'miner_mk2'
   | 'smelter'
-  | 'constructor'
-  | 'foundry'
   | 'assembler'
-  | 'coal_generator'
-  | 'solar_panel'
+  | 'generator'
   | 'accumulator'
-  | 'geothermal_plant'
+  | 'turret'
+  | 'wall'
   | 'research_lab'
-  | 'orbital_hub';
+  | 'outpost_core';
 
 export type ResourceType =
   | 'none'
+  | 'scrap_pile'
   | 'iron_ore'
-  | 'copper_ore'
   | 'coal'
-  | 'stone'
-  | 'quartz'
-  | 'geothermal_vent';
+  | 'energy_crystal';
+
+export type EnemyId = 'drone_scout' | 'scrap_crawler' | 'drone_heavy';
 
 export type BuildingStatus =
   | 'working'
@@ -68,17 +60,20 @@ export interface ItemStack {
 
 export interface ItemDef {
   id: ItemId;
-  category: 'raw' | 'refined' | 'manufactured';
+  category: 'raw' | 'refined' | 'manufactured' | 'ammo' | 'survival';
   tier: number;
   color: string;
   accent: string;
   fuel_value: number;
+  ammo_damage?: number;
+  heal_amount?: number;
 }
 
 export interface RecipeDef {
   id: string;
-  building: 'smelter' | 'constructor' | 'foundry' | 'assembler';
+  building: 'smelter' | 'assembler';
   required_tech?: string;
+  hand_craftable?: boolean;
   inputs: ItemStack[];
   outputs: ItemStack[];
   duration: number;
@@ -86,19 +81,34 @@ export interface RecipeDef {
 
 export interface BuildingDef {
   id: BuildingId;
-  category: 'logistics' | 'extraction' | 'production' | 'power' | 'special';
+  category: 'logistics' | 'extraction' | 'production' | 'power' | 'defense' | 'special';
   size: number;
   tier: number;
+  max_hp: number;
   speed?: number;
   max_span?: number;
   capacity?: number;
+  range?: number;
+  fire_rate?: number;
   power_mw: number;
   generates_mw: number;
   energy_capacity_mj?: number;
   charge_rate_mw?: number;
   fuel_burn_seconds?: number;
-  requires_resource?: 'ore' | 'geothermal_vent';
+  requires_resource?: 'ore';
   cost: ItemStack[];
+}
+
+export interface EnemyDef {
+  id: EnemyId;
+  max_hp: number;
+  speed: number;
+  damage: number;
+  attack_cooldown: number;
+  range: number;
+  scrap_drop: number;
+  min_night: number;
+  threat_cost: number;
 }
 
 export interface TechDef {
@@ -131,6 +141,7 @@ export type GameConfig = Record<
   | 'craft_speed_mult'
   | 'power_output_mult'
   | 'day_cycle_seconds'
+  | 'threat_mult'
   | 'free_build',
   ConfigKnob
 >;
@@ -152,6 +163,8 @@ export interface BuildingEntity {
   x: number;
   y: number;
   dir: Direction;
+  hp: number;
+  maxHp: number;
   slots: BeltSlot[];
   tunnelMode?: 'entrance' | 'exit';
   pairedId?: number;
@@ -170,9 +183,73 @@ export interface BuildingEntity {
   inventory: Partial<Record<ItemId, number>>;
   energyMj: number;
   fuelTimer: number;
+  attackCooldown: number;
+  aimAngle: number;
+  muzzleTimer: number;
   status: BuildingStatus;
   activePowerMw: number;
-  geoBonus: number;
+}
+
+export interface PlayerState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facingAngle: number;
+  hp: number;
+  maxHp: number;
+  suitEnergy: number;
+  maxSuitEnergy: number;
+  inventory: Partial<Record<ItemId, number>>;
+  moveTarget: { x: number; y: number } | null;
+  pendingAction: {
+    kind: 'mine' | 'interact' | 'build';
+    tx: number;
+    ty: number;
+    building?: BuildingId;
+    dir?: Direction;
+  } | null;
+  attackCooldown: number;
+  mineCooldown: number;
+  hurtTimer: number;
+  respawnTimer: number;
+}
+
+export interface EnemyEntity {
+  id: number;
+  type: EnemyId;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  facingAngle: number;
+  attackCooldown: number;
+  hitFlash: number;
+}
+
+export interface ProjectileEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  damage: number;
+  ttl: number;
+  color: string;
+  fromPlayer: boolean;
+  piercing: boolean;
+}
+
+export interface WaveState {
+  nightNumber: number;
+  isNight: boolean;
+  duskWarningIssued: boolean;
+  waveActive: boolean;
+  spawnsRemaining: number;
+  spawnTimer: number;
+  spawnEdge: Direction;
+  totalKilled: number;
+  rngState: number;
 }
 
 export interface PowerStats {
@@ -215,7 +292,16 @@ export interface BlueprintData {
 }
 
 export interface SimulationAudioEvent {
-  kind: 'launch' | 'tech';
+  kind:
+    | 'launch'
+    | 'tech'
+    | 'wave_warning'
+    | 'wave_start'
+    | 'turret_fire'
+    | 'enemy_kill'
+    | 'player_hurt'
+    | 'core_hit'
+    | 'game_over';
 }
 
 export interface WorldState {
@@ -228,7 +314,11 @@ export interface WorldState {
   resources: ResourceType[];
   grid: number[]; // 0 = empty, >0 = BuildingEntity.id
   buildings: Record<number, BuildingEntity>;
-  stockpile: Partial<Record<ItemId, number>>;
+  stockpile: Partial<Record<ItemId, number>>; // Outpost Core central storage
+  player: PlayerState;
+  enemies: EnemyEntity[];
+  projectiles: ProjectileEntity[];
+  wave: WaveState;
   unlockedTechs: string[];
   activeTechId: string | null;
   techProgress: Record<string, Partial<Record<ItemId, number>>>;
@@ -237,6 +327,7 @@ export interface WorldState {
   orbitalLaunches: number;
   victoryAchieved: boolean;
   victoryDismissed: boolean;
+  gameOver: boolean;
   power: PowerStats;
   telemetry: TelemetryState;
   manualMineCount: number;

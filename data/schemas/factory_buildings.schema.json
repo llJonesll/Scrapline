@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://aetherforge.local/schemas/factory_buildings.schema.json",
-  "title": "AETHERFORGE Factory Buildings Catalog",
+  "$id": "https://scrapline.local/schemas/factory_buildings.schema.json",
+  "title": "Scrapline Factory & Defense Buildings Catalog",
   "description": "Schema for data/factory_buildings.json mapping snake_case BuildingId keys to building definitions.",
   "type": "object",
   "minProperties": 1,
@@ -23,25 +23,28 @@
     },
     "building_def": {
       "type": "object",
-      "required": ["id", "category", "size", "tier", "power_mw", "generates_mw", "cost"],
+      "required": ["id", "category", "size", "tier", "max_hp", "power_mw", "generates_mw", "cost"],
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
         "category": {
           "type": "string",
-          "enum": ["logistics", "extraction", "production", "power", "special"]
+          "enum": ["logistics", "extraction", "production", "power", "defense", "special"]
         },
         "size": { "type": "integer", "minimum": 1, "maximum": 3 },
         "tier": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "max_hp": { "type": "integer", "minimum": 10 },
         "speed": { "type": "number", "exclusiveMinimum": 0 },
         "max_span": { "type": "integer", "minimum": 1, "maximum": 16 },
         "capacity": { "type": "integer", "minimum": 1 },
+        "range": { "type": "number", "exclusiveMinimum": 0 },
+        "fire_rate": { "type": "number", "exclusiveMinimum": 0 },
         "power_mw": { "type": "number", "minimum": 0 },
         "generates_mw": { "type": "number", "minimum": 0 },
         "energy_capacity_mj": { "type": "number", "exclusiveMinimum": 0 },
         "charge_rate_mw": { "type": "number", "exclusiveMinimum": 0 },
         "fuel_burn_seconds": { "type": "number", "exclusiveMinimum": 0 },
-        "requires_resource": { "type": "string", "enum": ["ore", "geothermal_vent"] },
+        "requires_resource": { "type": "string", "enum": ["ore"] },
         "cost": {
           "type": "array",
           "items": { "$ref": "#/$defs/item_stack" }

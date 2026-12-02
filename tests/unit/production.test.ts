@@ -1,80 +1,82 @@
 import { describe, expect, it } from 'vitest';
-import { createDefaultConfig } from '../../src/core/data';
+import { HUB_ORIGIN, createDefaultConfig } from '../../src/core/data';
 import { stepSimulation } from '../../src/game/simulation';
 import { createWorld, placeBuilding, tileIndex } from '../../src/game/world';
 
 describe('production chains', () => {
-  it('mines ore, smelts ingots, presses plates, and delivers them to the Orbital Hub', () => {
+  it('extracts scrap, recycles iron plates in a Smelter, crafts gears, and delivers them to the Outpost Core', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
+    config.threat_mult.value = 0;
     const world = createWorld(200);
 
-    // Place a deterministic iron_ore vein next to Orbital Hub at (26, 31)
-    world.resources[tileIndex(26, 31)] = 'iron_ore';
+    // Outpost Core sits at (46..48, 46..48); feed into West dock at (45, 47)
+    const y = HUB_ORIGIN + 1;
+    world.resources[tileIndex(HUB_ORIGIN - 5, y)] = 'scrap_pile';
 
-    placeBuilding(world, 'miner_mk1', 26, 31, 1, config);
-    placeBuilding(world, 'smelter', 27, 31, 1, config, { recipeId: 'auto' });
-    placeBuilding(world, 'constructor', 28, 31, 1, config, { recipeId: 'press_plate' });
-    placeBuilding(world, 'belt_mk2', 29, 31, 1, config);
-    placeBuilding(world, 'belt_mk2', 30, 31, 1, config);
+    placeBuilding(world, 'miner', HUB_ORIGIN - 5, y, 1, config);
+    placeBuilding(world, 'smelter', HUB_ORIGIN - 4, y, 1, config, { recipeId: 'auto' });
+    placeBuilding(world, 'assembler', HUB_ORIGIN - 3, y, 1, config, { recipeId: 'craft_gear' });
+    placeBuilding(world, 'belt_mk2', HUB_ORIGIN - 2, y, 1, config);
+    placeBuilding(world, 'belt_mk2', HUB_ORIGIN - 1, y, 1, config);
 
-    const startPlates = world.stockpile.iron_plate ?? 0;
+    const startGears = world.stockpile.iron_gear ?? 0;
 
-    // Run 300 ticks (15 seconds of sim time)
-    for (let t = 0; t < 300; t++) {
+    for (let t = 0; t < 480; t++) {
       stepSimulation(world, config);
     }
 
-    const endPlates = world.stockpile.iron_plate ?? 0;
-    expect(endPlates - startPlates).toBeGreaterThanOrEqual(5);
+    const endGears = world.stockpile.iron_gear ?? 0;
+    expect(endGears - startGears).toBeGreaterThanOrEqual(3);
   });
 
-  it('auto-locks Foundry recipes cleanly regardless of ingredient arrival order and supports Assemblers', () => {
+  it('auto-locks multi-input Smelter recipes cleanly regardless of ingredient arrival order', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
     const world = createWorld(201);
+    world.unlockedTechs = ['tier_1_logistics', 'tier_2_fortification'];
 
     const inCoal = placeBuilding(world, 'storage', 10, 10, 0, config).entity!;
-    const inGlass = placeBuilding(world, 'storage', 10, 12, 0, config).entity!;
+    const inPlates = placeBuilding(world, 'storage', 10, 12, 0, config).entity!;
     placeBuilding(world, 'inserter', 11, 10, 1, config);
     placeBuilding(world, 'inserter', 11, 12, 1, config);
     placeBuilding(world, 'belt_mk2', 12, 10, 2, config);
     placeBuilding(world, 'belt_mk2', 12, 12, 0, config);
 
-    const foundry = placeBuilding(world, 'foundry', 12, 11, 1, config, {
+    const smelter = placeBuilding(world, 'smelter', 12, 11, 1, config, {
       recipeId: 'auto',
     }).entity!;
-    const outWafer = placeBuilding(world, 'storage', 13, 11, 0, config).entity!;
+    const outSteel = placeBuilding(world, 'storage', 13, 11, 0, config).entity!;
 
-    // Deliver Coal BEFORE Glass Crystal to test non-ambiguous auto-lock
     inCoal.inventory.coal = 4;
     for (let t = 0; t < 30; t++) stepSimulation(world, config);
-    expect(foundry.lockedRecipeId).toBeNull();
+    expect(smelter.lockedRecipeId).toBe('forge_steel');
 
-    inGlass.inventory.glass_crystal = 4;
-    for (let t = 0; t < 180; t++) stepSimulation(world, config);
+    inPlates.inventory.iron_plate = 8;
+    for (let t = 0; t < 200; t++) stepSimulation(world, config);
 
-    expect(foundry.lockedRecipeId).toBe('dope_silicon');
-    expect(outWafer.inventory.silicon_wafer).toBeGreaterThanOrEqual(2);
+    expect(outSteel.inventory.steel_plate).toBeGreaterThanOrEqual(2);
   });
 
-  it('crafts full tier-5 Quantum Cores in an Assembler chain', () => {
+  it('crafts Defense Cores in an Assembler once Tier 3 Suit Uplink is unlocked', () => {
     const config = createDefaultConfig();
     config.free_build.value = 1;
     const world = createWorld(202);
+    world.unlockedTechs = ['tier_1_logistics', 'tier_2_fortification', 'tier_3_suit_uplink'];
 
     const assembler = placeBuilding(world, 'assembler', 15, 15, 1, config, {
-      recipeId: 'assemble_quantum',
+      recipeId: 'craft_defense_core',
     }).entity!;
     const out = placeBuilding(world, 'storage', 16, 15, 0, config).entity!;
 
-    assembler.inputBuffer.modular_frame = 2;
-    assembler.inputBuffer.processor = 4;
+    assembler.inputBuffer.steel_plate = 4;
+    assembler.inputBuffer.circuit = 4;
+    assembler.inputBuffer.power_cell = 2;
 
-    for (let t = 0; t < 260; t++) {
+    for (let t = 0; t < 240; t++) {
       stepSimulation(world, config);
     }
 
-    expect(out.inventory.quantum_core).toBe(2);
+    expect(out.inventory.defense_core).toBe(2);
   });
 });

@@ -1,7 +1,7 @@
 import {
   BUILDINGS,
+  HAND_CRAFT_RECIPES,
   ITEM_IDS,
-  ORBITAL_PHASES,
   TECHS,
   getRecipesForBuilding,
   isProcessorType,
@@ -12,19 +12,29 @@ import type {
   BuildingId,
   GameConfig,
   ItemId,
+  ItemStack,
   WorldState,
 } from '../core/types';
+import type { AudioBusId, AudioVolumes } from '../audio/synth';
 import { STARTER_BLUEPRINTS } from '../game/blueprints';
+import { DAY_END_FRACTION, NIGHT_START_FRACTION } from '../game/combat';
 import { computeOverclockPower } from '../game/power';
 import {
   canStartTech,
   getActiveOrbitalPhase,
   getRollingRates,
-  getTechById,
 } from '../game/progression';
-import type { AudioBusId, AudioVolumes } from '../audio/synth';
 import { hasSavedGame, serializeWorld } from '../game/save';
-import { isBuildingUnlocked, isFeatureUnlocked, isRecipeUnlocked } from '../game/world';
+import {
+  getAvailableBuildItemCount,
+  hasCombinedCoreResources,
+  hasResources,
+  isBuildingUnlocked,
+  isFeatureUnlocked,
+  isPlayerNearCore,
+  isRecipeUnlocked,
+  isSuitUplinkUnlocked,
+} from '../game/world';
 import {
   type ColorblindMode as SpriteColorblindMode,
   getBuildingIconDataUrl,
@@ -32,10 +42,11 @@ import {
   statusColor,
 } from '../render/sprites';
 import {
-  getBundle,
   type ColorblindMode,
   type Locale,
+  type LocalizationBundle,
   type UiScale,
+  getBundle,
 } from './i18n';
 
 export type ToolSelection =
@@ -48,20 +59,23 @@ export type ToolSelection =
 
 export type ModalId =
   | 'none'
+  | 'handcraft'
   | 'tech'
   | 'stats'
   | 'blueprints'
   | 'tweak'
   | 'save'
   | 'help'
-  | 'victory';
+  | 'victory'
+  | 'gameover';
 
 export type HotbarCategoryId =
   | 'all'
-  | 'logistics'
   | 'extraction'
+  | 'logistics'
   | 'production'
-  | 'power';
+  | 'power'
+  | 'defense';
 
 export const MAX_SAVE_FILE_BYTES = 4_000_000;
 export const UI_SCALES: readonly UiScale[] = [1, 1.15, 1.3, 1.5];
@@ -107,6 +121,13 @@ export interface HudActions {
   onSetConfigKnob: (key: keyof GameConfig, value: number) => void;
   onResetConfig: () => void;
   onDismissVictory: () => void;
+  onPullCoreToBag: () => void;
+  onPushBagToCore: () => void;
+  onHandCraft: (recipeId: string) => void;
+  onUseRepairKit: (buildingId?: number | null) => void;
+  onFireSuitBlaster: () => void;
+  onFeedBuildingFromBag: (entityId: number) => void;
+  onWithdrawStorageToBag: (entityId: number) => void;
   onPlayUiTick: () => void;
   onPlayUiError: () => void;
   onPlaySaveSound: () => void;
@@ -140,52 +161,55 @@ export const HOTBAR_CATEGORIES: Array<{
   {
     id: 'all',
     items: [
+      'miner',
       'belt_mk1',
-      'belt_mk2',
-      'belt_mk3',
-      'tunnel',
-      'splitter',
-      'merger',
-      'inserter',
-      'storage',
-      'miner_mk1',
-      'miner_mk2',
       'smelter',
-      'constructor',
-      'foundry',
       'assembler',
-      'coal_generator',
-      'solar_panel',
-      'accumulator',
-      'geothermal_plant',
-      'research_lab',
-    ],
-  },
-  {
-    id: 'logistics',
-    items: [
-      'belt_mk1',
+      'generator',
+      'turret',
+      'wall',
+      'storage',
       'belt_mk2',
-      'belt_mk3',
-      'tunnel',
       'splitter',
       'merger',
+      'tunnel',
       'inserter',
-      'storage',
+      'accumulator',
+      'research_lab',
+      'miner_mk2',
     ],
   },
   {
     id: 'extraction',
-    items: ['miner_mk1', 'miner_mk2'],
+    items: ['miner', 'miner_mk2'],
+  },
+  {
+    id: 'logistics',
+    items: ['belt_mk1', 'belt_mk2', 'splitter', 'merger', 'tunnel', 'inserter', 'storage'],
   },
   {
     id: 'production',
-    items: ['smelter', 'constructor', 'foundry', 'assembler', 'research_lab'],
+    items: ['smelter', 'assembler', 'research_lab'],
   },
   {
     id: 'power',
-    items: ['coal_generator', 'solar_panel', 'accumulator', 'geothermal_plant'],
+    items: ['generator', 'accumulator'],
   },
+  {
+    id: 'defense',
+    items: ['turret', 'wall'],
+  },
+];
+
+const QUICK_BAG_ITEMS: readonly ItemId[] = [
+  'scrap',
+  'iron_plate',
+  'iron_gear',
+  'scrap_wire',
+  'coal',
+  'ammo_round',
+  'piercing_ammo',
+  'repair_kit',
 ];
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -221,7 +245,7 @@ function createEmblemSvg(): SVGSVGElement {
   svg.append(
     svgEl('polygon', {
       points: '32,4 58,18 58,46 32,60 6,46 6,18',
-      fill: '#0f172a',
+      fill: '#181c24',
       stroke: '#f59e0b',
       'stroke-width': '3',
     }),
@@ -233,16 +257,14 @@ function createEmblemSvg(): SVGSVGElement {
       stroke: '#38bdf8',
       'stroke-width': '3',
     }),
-    svgEl('polygon', {
-      points: '32,14 38,34 26,34',
-      fill: '#f59e0b',
-    }),
     svgEl('rect', {
-      x: '27',
-      y: '36',
-      width: '10',
-      height: '8',
-      fill: '#e2e8f0',
+      x: '26',
+      y: '26',
+      width: '12',
+      height: '12',
+      fill: '#9a4428',
+      stroke: '#fde047',
+      'stroke-width': '2',
     })
   );
   return svg;
@@ -277,115 +299,49 @@ function createCloseSvg(): SVGSVGElement {
   return svg;
 }
 
-function createLockSvg(): SVGSVGElement {
+function createToolSvg(kind: 'cursor' | 'mine' | 'deconstruct'): SVGSVGElement {
   const svg = svgEl('svg', {
-    viewBox: '0 0 16 16',
-    class: 'icon-svg-xs',
+    viewBox: '0 0 24 24',
+    class: 'tool-svg',
     'aria-hidden': 'true',
   });
-  svg.append(
-    svgEl('path', {
-      d: 'M5 7V5a3 3 0 0 1 6 0v2',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.8',
-    }),
-    svgEl('rect', {
-      x: '3',
-      y: '7',
-      width: '10',
-      height: '7',
-      rx: '1.5',
-      fill: 'currentColor',
-    })
-  );
-  return svg;
-}
-
-function createAlertSvg(): SVGSVGElement {
-  const svg = svgEl('svg', {
-    viewBox: '0 0 16 16',
-    class: 'icon-svg-xs',
-    'aria-hidden': 'true',
-  });
-  svg.append(
-    svgEl('polygon', {
-      points: '8,1.5 14.5,13.5 1.5,13.5',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '1.6',
-      'stroke-linejoin': 'round',
-    }),
-    svgEl('line', {
-      x1: '8',
-      y1: '5.5',
-      x2: '8',
-      y2: '9.5',
-      stroke: 'currentColor',
-      'stroke-width': '1.6',
-      'stroke-linecap': 'round',
-    }),
-    svgEl('circle', {
-      cx: '8',
-      cy: '11.6',
-      r: '0.9',
-      fill: 'currentColor',
-    })
-  );
-  return svg;
-}
-
-function setTextIfChanged(node: HTMLElement, value: string): void {
-  if (node.textContent !== value) node.textContent = value;
-}
-
-function setClassIfChanged(node: HTMLElement, cls: string): void {
-  if (node.className !== cls) node.className = cls;
-}
-
-function setPressed(btn: HTMLButtonElement, pressed: boolean): void {
-  const val = pressed ? 'true' : 'false';
-  if (btn.getAttribute('aria-pressed') !== val) {
-    btn.setAttribute('aria-pressed', val);
+  if (kind === 'cursor') {
+    svg.append(
+      svgEl('polygon', {
+        points: '5,3 19,12 12,13 15,20 12,21 9,14 5,18',
+        fill: '#38bdf8',
+        stroke: '#090d16',
+        'stroke-width': '1.5',
+      })
+    );
+  } else if (kind === 'mine') {
+    svg.append(
+      svgEl('line', { x1: '4', y1: '20', x2: '18', y2: '6', stroke: '#38bdf8', 'stroke-width': '2.5' }),
+      svgEl('circle', { cx: '18', cy: '6', r: '3.5', fill: '#fde047' })
+    );
+  } else {
+    svg.append(
+      svgEl('line', { x1: '5', y1: '5', x2: '19', y2: '19', stroke: '#ef4444', 'stroke-width': '2.8' }),
+      svgEl('line', { x1: '19', y1: '5', x2: '5', y2: '19', stroke: '#ef4444', 'stroke-width': '2.8' })
+    );
   }
+  return svg;
 }
 
-function toSpriteCb(mode: ColorblindMode): SpriteColorblindMode {
-  return mode === 'default' ? 'none' : mode;
-}
-
-function makeItemChip(
-  item: ItemId,
-  labelText: string,
-  colorblind: boolean | SpriteColorblindMode,
-  titleText?: string
-): { chip: HTMLSpanElement; img: HTMLImageElement; txt: HTMLSpanElement } {
-  const chip = el('span', 'item-chip');
-  if (titleText) chip.title = titleText;
-  const img = el('img', 'icon-sm');
-  img.src = getItemIconDataUrl(item, 24, colorblind);
-  img.alt = titleText ?? item;
-  const txt = el('span', undefined, labelText);
-  chip.append(img, txt);
-  return { chip, img, txt };
-}
-
-function nextCycleValue<T>(list: readonly T[], current: T): T {
-  const idx = list.indexOf(current);
-  return list[(idx + 1) % list.length];
-}
-
-function queryFocusables(root: HTMLElement): HTMLElement[] {
-  const nodes = root.querySelectorAll<HTMLElement>(
-    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+function queryFocusables(container: HTMLElement): HTMLElement[] {
+  const nodes = container.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
   );
-  const out: HTMLElement[] = [];
-  nodes.forEach((n) => {
-    if (!n.classList.contains('hidden') && !n.closest('.hidden') && n.offsetParent !== null) {
-      out.push(n);
-    }
-  });
-  return out;
+  return Array.from(nodes).filter((n) => n.offsetParent !== null);
+}
+
+function nextCycleValue<T>(arr: readonly T[], cur: T): T {
+  const idx = arr.indexOf(cur);
+  return arr[(idx + 1) % arr.length];
+}
+
+function effectiveSpriteCb(view: HudViewState): SpriteColorblindMode {
+  return view.colorblindMode === 'default' ? 'none' : view.colorblindMode;
 }
 
 interface ToastEntry {
@@ -395,234 +351,73 @@ interface ToastEntry {
 
 interface ActiveToast {
   message: string;
-  node: HTMLDivElement;
-  timerId: number;
+  node: HTMLElement;
   createdAtMs: number;
-}
-
-interface PhaseChipRef {
-  item: ItemId;
-  chip: HTMLSpanElement;
-  img: HTMLImageElement;
-  txt: HTMLSpanElement;
-}
-
-interface HotbarSlotRef {
-  btn: HTMLButtonElement;
-  img: HTMLImageElement;
-  label: HTMLSpanElement;
-  keyBadge: HTMLSpanElement;
-  lockBadge: HTMLSpanElement;
-  deficitBadge: HTMLSpanElement;
-  lastCb: ColorblindMode | null;
-}
-
-interface TechCardRef {
-  techId: string;
-  card: HTMLDivElement;
-  titleEl: HTMLHeadingElement;
-  descEl: HTMLParagraphElement;
-  chips: Array<{ item: ItemId; count: number; img: HTMLImageElement; txt: HTMLSpanElement; lastCb: ColorblindMode }>;
-  doneBadge: HTMLSpanElement;
-  btnRow: HTMLDivElement;
-  focusBtn: HTMLButtonElement;
-  unlockBtn: HTMLButtonElement;
-  lockedNote: HTMLSpanElement;
-}
-
-interface PhaseRowRef {
-  phaseId: string;
-  row: HTMLDivElement;
-  titleEl: HTMLElement;
-  chips: Array<{ item: ItemId; count: number; img: HTMLImageElement; txt: HTMLSpanElement; lastCb: ColorblindMode }>;
-}
-
-interface StatsRefs {
-  stockChips: Map<ItemId, { img: HTMLImageElement; txt: HTMLSpanElement }>;
-  rateRows: Map<ItemId, { row: HTMLDivElement; img: HTMLImageElement; chipTxt: HTMLSpanElement; pos: HTMLSpanElement; neg: HTMLSpanElement }>;
-  emptyRatesNote: HTMLParagraphElement;
-  diagChips: {
-    no_power: HTMLSpanElement;
-    input_starved: HTMLSpanElement;
-    output_full: HTMLSpanElement;
-    unpaired: HTMLSpanElement;
-  };
+  timerId: number;
 }
 
 export class FactoryHud {
-  private root: HTMLElement;
-  private titleEl: HTMLElement;
-  private middleEl: HTMLElement;
-  private topBarEl: HTMLElement;
-  private hotbarEl: HTMLElement;
-  private inspectorEl: HTMLElement;
-  private modalEl: HTMLElement;
-  private modalBoxEl: HTMLDivElement;
-  private modalTitleEl: HTMLHeadingElement;
-  private modalCloseBtn: HTMLButtonElement;
-  private modalBodyEl: HTMLDivElement;
-  private toastStackEl: HTMLDivElement;
+  private readonly root: HTMLElement;
+  private readonly actions: HudActions;
 
-  private activeToasts: ActiveToast[] = [];
-  private pendingToasts: ToastEntry[] = [];
-  private readonly maxVisibleToasts = 3;
+  private readonly toastStackEl: HTMLElement;
+  private readonly titleEl: HTMLElement;
+  private readonly topBarEl: HTMLElement;
+  private readonly middleEl: HTMLElement;
+  private readonly inspectorEl: HTMLElement;
+  private readonly bottomWrapEl: HTMLElement;
+  private readonly survivorBarEl: HTMLElement;
+  private readonly hotbarEl: HTMLElement;
+  private readonly slotsRowEl: HTMLElement;
+  private readonly modalEl: HTMLElement;
+  private readonly modalBoxEl: HTMLElement;
 
-  private previouslyFocusedEl: HTMLElement | null = null;
   private renderedModalId: ModalId = 'none';
   private renderedModalLocale: Locale | null = null;
-  private renderedModalCb: ColorblindMode | null = null;
-  private renderedSavedBpSig = '';
+  private renderedInspectorKey = '';
 
-  // Persistent Title refs
-  private titleBuilt = false;
-  private titleRefs: {
-    sub: HTMLParagraphElement;
-    btnNew: HTMLButtonElement;
-    btnDemo: HTMLButtonElement;
-    btnCont: HTMLButtonElement;
-    btnLang: HTMLButtonElement;
-    btnCb: HTMLButtonElement;
-    btnScale: HTMLButtonElement;
-    btnMotion: HTMLButtonElement;
-    hint: HTMLParagraphElement;
-  } | null = null;
+  private readonly activeToasts: ActiveToast[] = [];
+  private readonly pendingToasts: ToastEntry[] = [];
+  private readonly maxVisibleToasts = 3;
 
-  // Persistent TopBar refs
-  private topBarBuilt = false;
-  private topRefs: {
-    phaseTitle: HTMLSpanElement;
-    phaseReqs: HTMLDivElement;
-    phaseChips: PhaseChipRef[];
-    renderedPhaseId: string | null;
-    renderedPhaseCb: ColorblindMode | null;
-    phaseDoneText: HTMLSpanElement;
-    loadBtn: HTMLButtonElement;
-    skipLaunchBtn: HTMLButtonElement;
-    techPill: HTMLButtonElement;
-    powerPill: HTMLDivElement;
-    speedBtns: Map<number, HTMLButtonElement>;
-    buttons: Record<
-      | 'tech'
-      | 'stats'
-      | 'blueprints'
-      | 'tweak'
-      | 'alt'
-      | 'power'
-      | 'save'
-      | 'mute'
-      | 'help'
-      | 'scale'
-      | 'cb'
-      | 'motion'
-      | 'lang',
-      HTMLButtonElement
-    >;
-  } | null = null;
-
-  // Persistent Hotbar refs
-  private hotbarBuilt = false;
-  private renderedHotbarCat: HotbarCategoryId | null = null;
-  private catBtns = new Map<HotbarCategoryId, HTMLButtonElement>();
-  private utilBtns = new Map<ToolSelection, HTMLButtonElement>();
-  private slotsRowEl: HTMLDivElement | null = null;
-  private slotPool = new Map<BuildingId, HotbarSlotRef>();
-
-  // Persistent Inspector refs
-  private renderedInspId: number | null = null;
-  private renderedInspLocale: Locale | null = null;
-  private renderedInspCb: ColorblindMode | null = null;
-  private lastInspBufferDigest = '';
-  private inspRefs: {
-    statusDot: HTMLSpanElement;
-    statusText: HTMLSpanElement;
-    geoBadge: HTMLDivElement;
-    recipeSelect: HTMLSelectElement | null;
-    recipeOptions: Map<string, HTMLOptionElement>;
-    ocLabel: HTMLLabelElement | null;
-    ocSlider: HTMLInputElement | null;
-    ocLockedNote: HTMLDivElement | null;
-    buffersWrap: HTMLDivElement;
-    buffersGrid: HTMLDivElement;
-    rotBtn: HTMLButtonElement | null;
-    delBtn: HTMLButtonElement | null;
-    closeBtn: HTMLButtonElement;
-  } | null = null;
-
-  // Dynamic modal refs for in-place patching without wiping scroll or focus
-  private techRefs: { cards: TechCardRef[]; phases: PhaseRowRef[] } | null = null;
-  private statsRefs: StatsRefs | null = null;
-  private victoryRefs: {
-    ticks: HTMLSpanElement;
-    launches: HTMLSpanElement;
-    power: HTMLSpanElement;
-    buildings: HTMLSpanElement;
-  } | null = null;
-  private tweakRefs: {
-    sliders: Map<keyof GameConfig, { input: HTMLInputElement; valSpan: HTMLSpanElement }>;
-    audioSliders: Map<AudioBusId, { input: HTMLInputElement; valSpan: HTMLSpanElement }>;
-    monoBtn: HTMLButtonElement | null;
-    scaleBtns: Map<UiScale, HTMLButtonElement>;
-    cbBtns: Map<ColorblindMode, HTMLButtonElement>;
-    motionBtn: HTMLButtonElement | null;
-  } | null = null;
-  private bpSavedContainer: HTMLDivElement | null = null;
-  private bpTextarea: HTMLTextAreaElement | null = null;
-
-  private lastView: HudViewState | null = null;
-
-  constructor(
-    container: HTMLElement,
-    private actions: HudActions
-  ) {
-    this.root = container;
+  public constructor(root: HTMLElement, actions: HudActions) {
+    this.root = root;
+    this.actions = actions;
     this.root.textContent = '';
 
-    this.titleEl = el('div', 'title-overlay');
-    this.topBarEl = el('header', 'hud-topbar');
-    this.middleEl = el('div', 'hud-middle');
-    this.inspectorEl = el('aside', 'hud-inspector hidden');
-    this.inspectorEl.setAttribute('aria-label', 'Inspector');
-    this.hotbarEl = el('footer', 'hud-hotbar');
-
     this.toastStackEl = el('div', 'hud-toast-stack');
-    this.toastStackEl.setAttribute('aria-live', 'polite');
-    this.toastStackEl.setAttribute('aria-atomic', 'false');
+    this.titleEl = el('section', 'title-overlay hidden');
+    this.topBarEl = el('header', 'hud-topbar hidden');
+    this.middleEl = el('div', 'hud-middle hidden');
+    this.inspectorEl = el('aside', 'hud-inspector hidden');
+    this.middleEl.append(this.inspectorEl);
 
-    this.modalEl = el('div', 'hud-modal-backdrop hidden');
-    this.modalBoxEl = el('div', 'hud-modal');
+    this.bottomWrapEl = el('div', 'hud-bottom-wrap hidden');
+    this.survivorBarEl = el('div', 'survivor-bar');
+    this.hotbarEl = el('footer', 'hud-hotbar');
+    this.slotsRowEl = el('div', 'hotbar-slots');
+    this.bottomWrapEl.append(this.survivorBarEl, this.hotbarEl);
+
+    this.modalEl = el('div', 'modal-backdrop hidden');
+    this.modalBoxEl = el('div', 'modal-box');
+    this.modalBoxEl.tabIndex = -1;
     this.modalBoxEl.setAttribute('role', 'dialog');
     this.modalBoxEl.setAttribute('aria-modal', 'true');
-    this.modalBoxEl.setAttribute('aria-labelledby', 'hud-modal-title');
-    this.modalBoxEl.tabIndex = -1;
-
-    const modalHead = el('div', 'modal-head');
-    this.modalTitleEl = el('h2');
-    this.modalTitleEl.id = 'hud-modal-title';
-    this.modalCloseBtn = el('button', 'btn btn-xs btn-ghost modal-close-btn');
-    this.modalCloseBtn.type = 'button';
-    this.modalCloseBtn.append(createCloseSvg());
-    this.modalCloseBtn.onclick = () => this.actions.onOpenModal('none');
-    modalHead.append(this.modalTitleEl, this.modalCloseBtn);
-
-    this.modalBodyEl = el('div', 'modal-body');
-    this.modalBoxEl.append(modalHead, this.modalBodyEl);
     this.modalEl.append(this.modalBoxEl);
-
-    this.middleEl.append(this.toastStackEl, this.inspectorEl);
-
-    this.root.append(
-      this.topBarEl,
-      this.middleEl,
-      this.hotbarEl,
-      this.modalEl,
-      this.titleEl
-    );
-
-    this.modalEl.addEventListener('click', (e) => {
-      if (e.target === this.modalEl) {
+    this.modalEl.addEventListener('mousedown', (e) => {
+      if (e.target === this.modalEl && this.renderedModalId !== 'gameover') {
         this.actions.onOpenModal('none');
       }
     });
+
+    this.root.append(
+      this.toastStackEl,
+      this.titleEl,
+      this.topBarEl,
+      this.middleEl,
+      this.bottomWrapEl,
+      this.modalEl
+    );
   }
 
   public showToast(message: string, isError = false): void {
@@ -634,12 +429,11 @@ export class FactoryHud {
 
     if (this.activeToasts.length >= this.maxVisibleToasts) {
       const queuedDup = this.pendingToasts.some((p) => p.message === message);
-      if (!queuedDup && this.pendingToasts.length < 12) {
+      if (!queuedDup && this.pendingToasts.length < 10) {
         this.pendingToasts.push({ message, isError });
       }
       return;
     }
-
     this.mountToast({ message, isError });
   }
 
@@ -653,9 +447,7 @@ export class FactoryHud {
       message: entry.message,
       node,
       createdAtMs: Date.now(),
-      timerId: window.setTimeout(() => {
-        this.removeToast(active);
-      }, durationMs),
+      timerId: window.setTimeout(() => this.removeToast(active), durationMs),
     };
     this.activeToasts.push(active);
   }
@@ -683,12 +475,11 @@ export class FactoryHud {
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement as HTMLElement | null;
-
     if (!active || !this.modalBoxEl.contains(active)) {
       (shiftKey ? last : first).focus();
       return true;
     }
-    if (shiftKey && (active === first || active === this.modalBoxEl)) {
+    if (shiftKey && active === first) {
       last.focus();
       return true;
     }
@@ -729,20 +520,13 @@ export class FactoryHud {
       }
       return true;
     }
-    if (active instanceof HTMLSelectElement && active.options.length > 0) {
-      const nextIdx =
-        (active.selectedIndex + delta + active.options.length) % active.options.length;
-      active.selectedIndex = nextIdx;
-      active.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    }
     return false;
   }
 
   public activateFocusedOrDefault(container: 'title' | 'modal'): boolean {
     const host = container === 'title' ? this.titleEl : this.modalBoxEl;
     const active = document.activeElement as HTMLElement | null;
-    if (active && host.contains(active) && !(active instanceof HTMLInputElement && active.type === 'range')) {
+    if (active && host.contains(active)) {
       active.click();
       return true;
     }
@@ -755,7 +539,6 @@ export class FactoryHud {
   }
 
   public getHotbarSlotButtons(): HTMLButtonElement[] {
-    if (!this.slotsRowEl) return [];
     return Array.from(this.slotsRowEl.querySelectorAll<HTMLButtonElement>('.hotbar-slot'));
   }
 
@@ -772,15 +555,14 @@ export class FactoryHud {
   }
 
   public render(world: WorldState, config: GameConfig, view: HudViewState): void {
-    this.lastView = view;
-
     if (view.scene === 'title') {
       this.titleEl.classList.remove('hidden');
       this.topBarEl.classList.add('hidden');
       this.middleEl.classList.add('hidden');
-      this.hotbarEl.classList.add('hidden');
+      this.bottomWrapEl.classList.add('hidden');
       this.inspectorEl.classList.add('hidden');
       this.modalEl.classList.add('hidden');
+      this.renderedModalId = 'none';
       this.renderTitle(view);
       return;
     }
@@ -788,9 +570,14 @@ export class FactoryHud {
     this.titleEl.classList.add('hidden');
     this.topBarEl.classList.remove('hidden');
     this.middleEl.classList.remove('hidden');
-    this.hotbarEl.classList.remove('hidden');
+    this.bottomWrapEl.classList.remove('hidden');
+
+    if (world.gameOver && view.activeModal !== 'gameover') {
+      view.activeModal = 'gameover';
+    }
 
     this.renderTopBar(world, view);
+    this.renderSurvivorBar(world, view);
     this.renderHotbar(world, config, view);
     this.renderInspector(world, config, view);
     this.renderModal(world, config, view);
@@ -798,1128 +585,731 @@ export class FactoryHud {
 
   private renderTitle(view: HudViewState): void {
     const t = getBundle(view.locale);
-    if (!this.titleBuilt) {
-      this.titleBuilt = true;
-      this.titleEl.textContent = '';
+    this.titleEl.textContent = '';
 
-      const card = el('div', 'title-card');
-      const emblem = createEmblemSvg();
-      const h1 = el('h1', 'title-logo', 'SCRAPLINE');
-      const sub = el('p', 'title-sub');
-
-      const actions = el('div', 'title-actions');
-      const btnNew = el('button', 'btn btn-primary');
-      btnNew.type = 'button';
-      btnNew.id = 'btn-new-factory';
-      btnNew.onclick = () => this.actions.onStartNew();
-
-      const btnDemo = el('button', 'btn btn-accent');
-      btnDemo.type = 'button';
-      btnDemo.id = 'btn-demo-factory';
-      btnDemo.onclick = () => this.actions.onStartDemo();
-
-      const btnCont = el('button', 'btn btn-secondary');
-      btnCont.type = 'button';
-      btnCont.id = 'btn-continue-save';
-      btnCont.onclick = () => this.actions.onContinueSave();
-
-      actions.append(btnNew, btnDemo, btnCont);
-
-      const toggles = el('div', 'title-toggles');
-      const btnLang = el('button', 'btn btn-ghost');
-      btnLang.type = 'button';
-      btnLang.id = 'btn-title-lang';
-      btnLang.onclick = () => this.actions.onToggleLocale();
-
-      const btnCb = el('button', 'btn btn-ghost');
-      btnCb.type = 'button';
-      btnCb.id = 'btn-title-colorblind';
-      btnCb.onclick = () => {
-        const cur = this.lastView?.colorblindMode ?? 'default';
-        this.actions.onSetColorblindMode(nextCycleValue(COLORBLIND_MODES, cur));
-      };
-
-      const btnScale = el('button', 'btn btn-ghost');
-      btnScale.type = 'button';
-      btnScale.id = 'btn-title-scale';
-      btnScale.onclick = () => {
-        const cur = this.lastView?.uiScale ?? 1;
-        this.actions.onSetTextScale(nextCycleValue(UI_SCALES, cur));
-      };
-
-      const btnMotion = el('button', 'btn btn-ghost');
-      btnMotion.type = 'button';
-      btnMotion.id = 'btn-title-motion';
-      btnMotion.onclick = () => this.actions.onToggleReducedMotion();
-
-      toggles.append(btnLang, btnCb, btnScale, btnMotion);
-
-      const hint = el('p', 'title-hint');
-      card.append(emblem, h1, sub, actions, toggles, hint);
-      this.titleEl.append(card);
-
-      this.titleRefs = {
-        sub,
-        btnNew,
-        btnDemo,
-        btnCont,
-        btnLang,
-        btnCb,
-        btnScale,
-        btnMotion,
-        hint,
-      };
-    }
-
-    const r = this.titleRefs!;
-    setTextIfChanged(r.sub, t.title_sub);
-    setTextIfChanged(r.btnNew, t.btn_new_factory);
-    setTextIfChanged(r.btnDemo, t.btn_demo);
-    setTextIfChanged(r.btnCont, t.btn_continue);
-    r.btnCont.disabled = !hasSavedGame();
-
-    setTextIfChanged(r.btnLang, t.btn_lang);
-    setTextIfChanged(r.btnCb, `${t.btn_color_mode}: ${t.cb_modes[view.colorblindMode]}`);
-    setClassIfChanged(
-      r.btnCb,
-      `btn btn-ghost ${view.colorblindMode !== 'default' ? 'active' : ''}`
+    const card = el('div', 'title-card');
+    card.append(
+      createEmblemSvg(),
+      el('h1', 'title-logo', 'SCRAPLINE'),
+      el('p', 'title-sub', t.title_sub)
     );
-    setPressed(r.btnCb, view.colorblindMode !== 'default');
 
-    const pct = Math.round(view.uiScale * 100);
-    setTextIfChanged(r.btnScale, `${t.btn_scale}: ${pct}%`);
-    setClassIfChanged(r.btnScale, `btn btn-ghost ${view.uiScale !== 1 ? 'active' : ''}`);
-    setPressed(r.btnScale, view.uiScale !== 1);
+    const actions = el('div', 'title-actions');
+    const btnNew = el('button', 'btn btn-primary', t.btn_new_factory);
+    btnNew.id = 'btn-new-factory';
+    btnNew.type = 'button';
+    btnNew.onclick = () => this.actions.onStartNew();
 
-    setTextIfChanged(
-      r.btnMotion,
-      `${t.btn_reduced_motion}: ${view.reducedMotion ? t.state_on : t.state_off}`
+    const btnDemo = el('button', 'btn btn-accent', t.btn_demo);
+    btnDemo.id = 'btn-demo-factory';
+    btnDemo.type = 'button';
+    btnDemo.onclick = () => this.actions.onStartDemo();
+
+    const btnCont = el('button', 'btn btn-secondary', t.btn_continue);
+    btnCont.id = 'btn-continue-save';
+    btnCont.type = 'button';
+    btnCont.disabled = !hasSavedGame();
+    btnCont.onclick = () => this.actions.onContinueSave();
+
+    actions.append(btnNew, btnDemo, btnCont);
+
+    const prefs = el('div', 'title-prefs');
+    const btnLang = el('button', 'btn btn-xs btn-ghost', t.btn_lang);
+    btnLang.type = 'button';
+    btnLang.onclick = () => this.actions.onToggleLocale();
+
+    const btnScale = el(
+      'button',
+      'btn btn-xs btn-ghost',
+      `${t.btn_scale}: ${Math.round(view.uiScale * 100)}%`
     );
-    setClassIfChanged(r.btnMotion, `btn btn-ghost ${view.reducedMotion ? 'active' : ''}`);
-    setPressed(r.btnMotion, view.reducedMotion);
+    btnScale.type = 'button';
+    btnScale.onclick = () => this.actions.onSetTextScale(nextCycleValue(UI_SCALES, view.uiScale));
 
-    setTextIfChanged(r.hint, t.title_hint);
+    const btnCb = el(
+      'button',
+      'btn btn-xs btn-ghost',
+      `${t.btn_color_mode}: ${t.cb_modes[view.colorblindMode]}`
+    );
+    btnCb.type = 'button';
+    btnCb.onclick = () =>
+      this.actions.onSetColorblindMode(nextCycleValue(COLORBLIND_MODES, view.colorblindMode));
+
+    prefs.append(btnLang, btnScale, btnCb);
+    card.append(actions, prefs, el('p', 'title-hint', t.title_hint));
+    this.titleEl.append(card);
   }
 
   private renderTopBar(world: WorldState, view: HudViewState): void {
     const t = getBundle(view.locale);
+    const cb = effectiveSpriteCb(view);
+    this.topBarEl.textContent = '';
 
-    if (!this.topBarBuilt) {
-      this.topBarBuilt = true;
-      this.topBarEl.textContent = '';
+    // Left: Sector Milestone + Outpost Core Integrity
+    const left = el('div', 'hud-group');
+    const core = world.buildings[1];
+    const coreHp = core ? Math.ceil(core.hp) : 0;
+    const coreMax = core ? core.maxHp : 1000;
 
-      const left = el('div', 'topbar-group');
-      const phaseCard = el('div', 'hud-pill phase-pill');
-      const phaseTitle = el('span', 'pill-label');
-      const phaseReqs = el('div', 'phase-reqs');
-      const phaseDoneText = el('span', 'pill-label done-text hidden');
-
-      const loadBtn = el('button', 'btn btn-xs btn-accent hidden');
-      loadBtn.type = 'button';
-      loadBtn.id = 'btn-load-phase';
-      loadBtn.onclick = () => this.actions.onLoadPhaseStockpile();
-
-      const skipLaunchBtn = el('button', 'btn btn-xs btn-primary hidden');
-      skipLaunchBtn.type = 'button';
-      skipLaunchBtn.id = 'btn-skip-launch';
-      skipLaunchBtn.onclick = () => this.actions.onSkipRocketAnimation();
-
-      phaseCard.append(phaseTitle, phaseReqs, phaseDoneText, loadBtn, skipLaunchBtn);
-
-      const techPill = el('button', 'hud-pill tech-pill');
-      techPill.type = 'button';
-      techPill.id = 'btn-tech-pill';
-      techPill.onclick = () => this.actions.onOpenModal('tech');
-
-      left.append(phaseCard, techPill);
-
-      const center = el('div', 'topbar-group');
-      const powerPill = el('div', 'hud-pill power-pill');
-      const speedWrap = el('div', 'speed-group');
-      const speedBtns = new Map<number, HTMLButtonElement>();
-      for (const [val, lbl] of [
-        [0, '||'],
-        [1, '1x'],
-        [2, '2x'],
-        [4, '4x'],
-      ] as const) {
-        const btn = el('button', 'btn btn-xs btn-ghost', lbl);
-        btn.type = 'button';
-        btn.onclick = () => this.actions.onSetSimSpeed(val);
-        speedWrap.append(btn);
-        speedBtns.set(val, btn);
-      }
-      center.append(powerPill, speedWrap);
-
-      const right = el('div', 'topbar-group');
-      const makeTopBtn = (id: string, onClick: () => void): HTMLButtonElement => {
-        const b = el('button', 'btn btn-xs btn-secondary');
-        b.type = 'button';
-        b.id = id;
-        b.onclick = onClick;
-        return b;
-      };
-
-      const buttons = {
-        tech: makeTopBtn('btn-open-tech', () =>
-          this.actions.onOpenModal(this.lastView?.activeModal === 'tech' ? 'none' : 'tech')
-        ),
-        stats: makeTopBtn('btn-open-stats', () =>
-          this.actions.onOpenModal(this.lastView?.activeModal === 'stats' ? 'none' : 'stats')
-        ),
-        blueprints: makeTopBtn('btn-open-bp', () =>
-          this.actions.onOpenModal(
-            this.lastView?.activeModal === 'blueprints' ? 'none' : 'blueprints'
-          )
-        ),
-        tweak: makeTopBtn('btn-open-tweak', () =>
-          this.actions.onOpenModal(this.lastView?.activeModal === 'tweak' ? 'none' : 'tweak')
-        ),
-        alt: makeTopBtn('btn-toggle-alt', () => this.actions.onToggleAltMode()),
-        power: makeTopBtn('btn-toggle-power', () => this.actions.onTogglePowerOverlay()),
-        save: makeTopBtn('btn-open-save', () =>
-          this.actions.onOpenModal(this.lastView?.activeModal === 'save' ? 'none' : 'save')
-        ),
-        mute: makeTopBtn('btn-toggle-mute', () => this.actions.onToggleMute()),
-        help: makeTopBtn('btn-open-help', () =>
-          this.actions.onOpenModal(this.lastView?.activeModal === 'help' ? 'none' : 'help')
-        ),
-        scale: makeTopBtn('btn-toggle-scale', () => {
-          const cur = this.lastView?.uiScale ?? 1;
-          this.actions.onSetTextScale(nextCycleValue(UI_SCALES, cur));
-        }),
-        cb: makeTopBtn('btn-toggle-cb', () => {
-          const cur = this.lastView?.colorblindMode ?? 'default';
-          this.actions.onSetColorblindMode(nextCycleValue(COLORBLIND_MODES, cur));
-        }),
-        motion: makeTopBtn('btn-toggle-motion', () => this.actions.onToggleReducedMotion()),
-        lang: makeTopBtn('btn-toggle-lang', () => this.actions.onToggleLocale()),
-      };
-
-      right.append(
-        buttons.tech,
-        buttons.stats,
-        buttons.blueprints,
-        buttons.tweak,
-        buttons.alt,
-        buttons.power,
-        buttons.save,
-        buttons.mute,
-        buttons.help,
-        buttons.scale,
-        buttons.cb,
-        buttons.motion,
-        buttons.lang
-      );
-
-      this.topBarEl.append(left, center, right);
-
-      this.topRefs = {
-        phaseTitle,
-        phaseReqs,
-        phaseChips: [],
-        renderedPhaseId: null,
-        renderedPhaseCb: null,
-        phaseDoneText,
-        loadBtn,
-        skipLaunchBtn,
-        techPill,
-        powerPill,
-        speedBtns,
-        buttons,
-      };
-    }
-
-    const r = this.topRefs!;
-    const phase = getActiveOrbitalPhase(world);
-    if (phase) {
-      r.phaseTitle.classList.remove('hidden');
-      r.phaseReqs.classList.remove('hidden');
-      r.phaseDoneText.classList.add('hidden');
-      setTextIfChanged(r.phaseTitle, t.phases[phase.id]);
-
-      if (r.renderedPhaseId !== phase.id || r.renderedPhaseCb !== view.colorblindMode) {
-        r.renderedPhaseId = phase.id;
-        r.renderedPhaseCb = view.colorblindMode;
-        r.phaseReqs.textContent = '';
-        r.phaseChips = [];
-        for (const req of phase.requirements) {
-          const { chip, img, txt } = makeItemChip(
-            req.item,
-            `0/${req.count}`,
-            toSpriteCb(view.colorblindMode),
-            t.items[req.item]
-          );
-          r.phaseReqs.append(chip);
-          r.phaseChips.push({ item: req.item, chip, img, txt });
-        }
-      }
-
-      let canLoadAny = false;
-      phase.requirements.forEach((req, i) => {
-        const cur = world.phaseDelivered[req.item] ?? 0;
-        if (cur < req.count && (world.stockpile[req.item] ?? 0) > 0) canLoadAny = true;
-        const ref = r.phaseChips[i];
-        if (ref) {
-          setTextIfChanged(ref.txt, `${cur}/${req.count}`);
-          ref.chip.classList.toggle('done', cur >= req.count);
-          ref.chip.title = t.items[req.item];
-          ref.img.alt = t.items[req.item];
-        }
-      });
-
-      setTextIfChanged(r.loadBtn, t.load_stockpile);
-      r.loadBtn.classList.toggle('hidden', !canLoadAny);
-    } else {
-      r.phaseTitle.classList.add('hidden');
-      r.phaseReqs.classList.add('hidden');
-      r.loadBtn.classList.add('hidden');
-      r.phaseDoneText.classList.remove('hidden');
-      setTextIfChanged(r.phaseDoneText, t.phase_complete);
-    }
-
-    setTextIfChanged(r.skipLaunchBtn, t.skip_launch);
-    r.skipLaunchBtn.classList.toggle('hidden', world.rocketTimer <= 0);
-
-    const activeTech = getTechById(world.activeTechId);
-    setTextIfChanged(
-      r.techPill,
-      activeTech ? `${t.tech_label}: ${t.techs[activeTech.id].name}` : t.no_active_tech
+    const coreCard = el('div', 'hud-pill');
+    coreCard.append(
+      el('strong', undefined, `${t.core_hp_label}: `),
+      el(
+        'span',
+        coreHp < coreMax * 0.4 ? 'badge-warn' : 'badge-ok',
+        `${coreHp}/${coreMax}`
+      )
     );
+    left.append(coreCard);
 
-    const p = world.power;
-    const satPct = Math.round(p.satisfaction * 100);
-    setClassIfChanged(r.powerPill, `hud-pill power-pill ${p.satisfaction < 0.99 ? 'warn' : ''}`);
-    const isDay = world.dayTime < 0.7;
-    const pText = `${p.generatedMw.toFixed(0)}/${p.demandedMw.toFixed(0)} MW (${satPct}%)`;
-    const accText =
-      p.capacityMj > 0
-        ? ` | ${t.power_stored}: ${p.storedMj.toFixed(0)}/${p.capacityMj.toFixed(0)} MJ`
-        : '';
-    const timeText = ` | ${isDay ? t.daytime : t.nighttime}`;
-    setTextIfChanged(r.powerPill, pText + accText + timeText);
-
-    for (const [val, btn] of r.speedBtns) {
-      const active = view.simSpeed === val;
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-accent' : 'btn-ghost'}`);
-      setPressed(btn, active);
+    const phase = getActiveOrbitalPhase(world);
+    const phaseCard = el('div', 'hud-pill');
+    if (phase) {
+      phaseCard.append(el('strong', undefined, `${t.phases[phase.id] ?? phase.id}: `));
+      for (const req of phase.requirements) {
+        const chip = el('span', 'req-chip');
+        const img = el('img');
+        img.src = getItemIconDataUrl(req.item, cb);
+        img.alt = t.items[req.item];
+        img.width = 16;
+        img.height = 16;
+        const deliv = world.phaseDelivered[req.item] ?? 0;
+        chip.append(img, document.createTextNode(`${deliv}/${req.count}`));
+        phaseCard.append(chip);
+      }
+      const loadBtn = el('button', 'btn btn-xs btn-accent', t.load_stockpile);
+      loadBtn.type = 'button';
+      loadBtn.onclick = () => this.actions.onLoadPhaseStockpile();
+      phaseCard.append(loadBtn);
+    } else {
+      phaseCard.append(el('span', 'badge-ok', t.phase_complete));
     }
+    left.append(phaseCard);
 
-    const patchBtn = (
-      btn: HTMLButtonElement,
-      label: string,
-      active: boolean,
-      isToggle = true
-    ) => {
-      setTextIfChanged(btn, label);
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-accent' : 'btn-secondary'}`);
-      if (isToggle) setPressed(btn, active);
+    // Center: Power + Day/Night Threat Wave Radar + Sim Speed
+    const center = el('div', 'hud-group');
+    const pwr = world.power;
+    const pwrPill = el('div', 'hud-pill');
+    const satPct = Math.round(pwr.satisfaction * 100);
+    pwrPill.append(
+      el(
+        'span',
+        satPct < 99 ? 'badge-warn' : 'badge-ok',
+        `${pwr.generatedMw.toFixed(1)} / ${pwr.demandedMw.toFixed(1)} MW (${satPct}%)`
+      )
+    );
+    center.append(pwrPill);
+
+    const isNight = world.dayTime >= NIGHT_START_FRACTION;
+    const isDusk = world.dayTime >= DAY_END_FRACTION && !isNight;
+    const enemiesCount = world.enemies.length + world.wave.spawnsRemaining;
+    const waveText = isNight
+      ? `${t.nighttime} ${Math.max(1, world.wave.nightNumber)} — ${t.wave_night_label}: ${enemiesCount}`
+      : isDusk
+        ? `${t.wave_dusk_label} (${t.nighttime} ${world.wave.nightNumber + 1})`
+        : `${t.wave_day_label} (${Math.round((world.dayTime / DAY_END_FRACTION) * 100)}%)`;
+
+    const wavePill = el(
+      'div',
+      `hud-pill ${isNight || isDusk ? 'wave-badge-danger' : ''}`,
+      waveText
+    );
+    center.append(wavePill);
+
+    const speedWrap = el('div', 'speed-group');
+    for (const spd of [0, 1, 2, 4]) {
+      const sb = el(
+        'button',
+        `btn btn-xs ${view.simSpeed === spd ? 'btn-primary' : 'btn-ghost'}`,
+        spd === 0 ? '||' : `${spd}x`
+      );
+      sb.type = 'button';
+      sb.onclick = () => this.actions.onSetSimSpeed(spd);
+      speedWrap.append(sb);
+    }
+    center.append(speedWrap);
+
+    // Right: Modals & Overlays
+    const right = el('div', 'hud-group');
+    const addModalBtn = (id: string, label: string, modal: ModalId) => {
+      const b = el(
+        'button',
+        `btn btn-xs ${view.activeModal === modal ? 'btn-primary' : 'btn-secondary'}`,
+        label
+      );
+      b.id = id;
+      b.type = 'button';
+      b.onclick = () =>
+        this.actions.onOpenModal(view.activeModal === modal ? 'none' : modal);
+      right.append(b);
     };
 
-    patchBtn(r.buttons.tech, t.btn_tech, view.activeModal === 'tech');
-    patchBtn(r.buttons.stats, t.btn_stats, view.activeModal === 'stats');
-    patchBtn(r.buttons.blueprints, t.btn_blueprints, view.activeModal === 'blueprints');
-    patchBtn(r.buttons.tweak, t.btn_tweak, view.activeModal === 'tweak');
-    patchBtn(r.buttons.alt, t.btn_alt, view.showAltMode);
-    patchBtn(r.buttons.power, t.btn_power_overlay, view.showPowerOverlay);
-    patchBtn(r.buttons.save, t.btn_save, view.activeModal === 'save');
-    patchBtn(
-      r.buttons.mute,
-      view.muted ? `${t.btn_mute}${t.audio_off_suffix}` : t.btn_mute,
-      !view.muted
-    );
-    patchBtn(r.buttons.help, t.btn_help, view.activeModal === 'help');
+    addModalBtn('btn-open-handcraft', t.btn_handcraft, 'handcraft');
+    addModalBtn('btn-open-tech', t.btn_tech, 'tech');
+    addModalBtn('btn-open-stats', t.btn_stats, 'stats');
+    addModalBtn('btn-open-bp', t.btn_blueprints, 'blueprints');
+    addModalBtn('btn-open-tweak', t.btn_tweak, 'tweak');
 
-    const scalePct = Math.round(view.uiScale * 100);
-    patchBtn(r.buttons.scale, `${t.btn_scale}: ${scalePct}%`, view.uiScale !== 1);
-    patchBtn(
-      r.buttons.cb,
-      `${t.btn_color_mode}: ${t.cb_modes[view.colorblindMode]}`,
-      view.colorblindMode !== 'default'
+    const altBtn = el(
+      'button',
+      `btn btn-xs ${view.showAltMode ? 'btn-primary' : 'btn-ghost'}`,
+      t.btn_alt
     );
-    patchBtn(
-      r.buttons.motion,
-      `${t.btn_reduced_motion}: ${view.reducedMotion ? t.state_on : t.state_off}`,
-      view.reducedMotion
+    altBtn.type = 'button';
+    altBtn.onclick = () => this.actions.onToggleAltMode();
+
+    const pwrOverlayBtn = el(
+      'button',
+      `btn btn-xs ${view.showPowerOverlay ? 'btn-primary' : 'btn-ghost'}`,
+      t.btn_power_overlay
     );
-    patchBtn(r.buttons.lang, t.btn_lang, false, false);
+    pwrOverlayBtn.type = 'button';
+    pwrOverlayBtn.onclick = () => this.actions.onTogglePowerOverlay();
+
+    addModalBtn('btn-open-save', t.btn_save, 'save');
+    addModalBtn('btn-open-help', t.btn_help, 'help');
+
+    const muteBtn = el(
+      'button',
+      'btn btn-xs btn-ghost',
+      `${t.btn_mute}${view.muted ? t.audio_off_suffix : ''}`
+    );
+    muteBtn.type = 'button';
+    muteBtn.onclick = () => this.actions.onToggleMute();
+
+    const langBtn = el('button', 'btn btn-xs btn-ghost', t.btn_lang);
+    langBtn.type = 'button';
+    langBtn.onclick = () => this.actions.onToggleLocale();
+
+    right.append(altBtn, pwrOverlayBtn, muteBtn, langBtn);
+    this.topBarEl.append(left, center, right);
+  }
+
+  private renderSurvivorBar(world: WorldState, view: HudViewState): void {
+    const t = getBundle(view.locale);
+    const cb = effectiveSpriteCb(view);
+    const p = world.player;
+    const uplink = isSuitUplinkUnlocked(world);
+    const nearCore = isPlayerNearCore(world, 7.0);
+
+    this.survivorBarEl.textContent = '';
+
+    // 1. Vitals: Suit HP + Suit Energy + Uplink Status
+    const vitals = el('div', 'survivor-vitals');
+
+    const makeMeter = (label: string, cur: number, max: number, fillCls: string) => {
+      const wrap = el('div', 'vital-meter');
+      const track = el('div', 'vital-track');
+      const fill = el('div', fillCls);
+      fill.style.width = `${Math.max(0, Math.min(100, (cur / Math.max(1, max)) * 100))}%`;
+      track.append(fill);
+      wrap.append(
+        el('span', undefined, `${label} ${Math.ceil(cur)}/${max}`),
+        track
+      );
+      return wrap;
+    };
+
+    vitals.append(
+      makeMeter(t.suit_hp_label, p.hp, p.maxHp, 'vital-fill-hp'),
+      makeMeter(t.suit_energy_label, p.suitEnergy, p.maxSuitEnergy, 'vital-fill-en'),
+      el(
+        'span',
+        `uplink-pill ${uplink ? 'active' : ''}`,
+        uplink ? t.bag_uplink_badge : t.bag_separate_badge
+      )
+    );
+
+    // 2. Quick Backpack / Shared Item Strip
+    const bagStrip = el('div', 'bag-quick-items');
+    for (const item of QUICK_BAG_ITEMS) {
+      const avail = getAvailableBuildItemCount(world, item);
+      if (avail <= 0 && item !== 'iron_plate' && item !== 'scrap' && item !== 'ammo_round') continue;
+      const chip = el('span', 'bag-chip');
+      chip.title = t.items[item];
+      const img = el('img');
+      img.src = getItemIconDataUrl(item, cb);
+      img.alt = t.items[item];
+      chip.append(img, document.createTextNode(String(avail)));
+      bagStrip.append(chip);
+    }
+
+    // 3. Tactical Suit Action Buttons (also mobile-friendly)
+    const actionsWrap = el('div', 'btn-row');
+    if (!uplink) {
+      const pullBtn = el('button', 'btn btn-xs btn-accent', t.btn_pull_core);
+      pullBtn.id = 'btn-pull-core';
+      pullBtn.type = 'button';
+      pullBtn.disabled = !nearCore;
+      pullBtn.onclick = () => this.actions.onPullCoreToBag();
+
+      const pushBtn = el('button', 'btn btn-xs btn-secondary', t.btn_push_core);
+      pushBtn.type = 'button';
+      pushBtn.disabled = !nearCore;
+      pushBtn.onclick = () => this.actions.onPushBagToCore();
+      actionsWrap.append(pullBtn, pushBtn);
+    }
+
+    const repairCount = getAvailableBuildItemCount(world, 'repair_kit');
+    const repBtn = el(
+      'button',
+      'btn btn-xs btn-secondary',
+      `${t.btn_use_repair} (${repairCount})`
+    );
+    repBtn.type = 'button';
+    repBtn.disabled = repairCount < 1;
+    repBtn.onclick = () => this.actions.onUseRepairKit(view.selectedBuildingId);
+
+    const blastBtn = el('button', 'btn btn-xs btn-primary', t.btn_fire_blaster);
+    blastBtn.type = 'button';
+    blastBtn.onclick = () => this.actions.onFireSuitBlaster();
+
+    actionsWrap.append(repBtn, blastBtn);
+    this.survivorBarEl.append(vitals, bagStrip, actionsWrap);
   }
 
   private renderHotbar(world: WorldState, config: GameConfig, view: HudViewState): void {
     const t = getBundle(view.locale);
+    const cb = effectiveSpriteCb(view);
+    const freeBuild = config.free_build.value >= 1;
 
-    if (!this.hotbarBuilt) {
-      this.hotbarBuilt = true;
-      this.hotbarEl.textContent = '';
+    this.hotbarEl.textContent = '';
 
-      const catBar = el('div', 'hotbar-cats');
-      for (const c of HOTBAR_CATEGORIES) {
-        const btn = el('button', 'btn btn-xs btn-ghost');
-        btn.type = 'button';
-        btn.onclick = () => this.actions.onSelectCategory(c.id);
-        this.catBtns.set(c.id, btn);
-        catBar.append(btn);
-      }
-
-      const utilTools: ToolSelection[] = ['cursor', 'mine', 'deconstruct', 'bp_copy'];
-      for (const ut of utilTools) {
-        const btn = el('button', 'btn btn-xs btn-secondary');
-        btn.type = 'button';
-        btn.dataset.tool = ut;
-        btn.onclick = () => this.actions.onSelectTool(ut);
-        this.utilBtns.set(ut, btn);
-        catBar.append(btn);
-      }
-
-      this.slotsRowEl = el('div', 'hotbar-slots');
-      this.hotbarEl.append(catBar, this.slotsRowEl);
-    }
-
+    const catRow = el('div', 'hotbar-cats');
     const catLabels: Record<HotbarCategoryId, string> = {
       all: t.cat_all,
-      logistics: t.cat_logistics,
       extraction: t.cat_extraction,
+      logistics: t.cat_logistics,
       production: t.cat_production,
       power: t.cat_power,
+      defense: t.cat_defense,
     };
-    for (const [id, btn] of this.catBtns) {
-      const active = view.activeCategory === id;
-      setTextIfChanged(btn, catLabels[id]);
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-accent' : 'btn-ghost'}`);
-      setPressed(btn, active);
+
+    for (const c of HOTBAR_CATEGORIES) {
+      const btn = el(
+        'button',
+        `cat-tab ${view.activeCategory === c.id ? 'active' : ''}`,
+        catLabels[c.id]
+      );
+      btn.type = 'button';
+      btn.onclick = () => this.actions.onSelectCategory(c.id);
+      catRow.append(btn);
     }
 
-    const utilLabels: Record<'cursor' | 'mine' | 'deconstruct' | 'bp_copy', string> = {
-      cursor: t.tool_cursor,
-      mine: t.tool_mine,
-      deconstruct: t.tool_deconstruct,
-      bp_copy: t.tool_blueprint_copy,
+    // Utility tools on right of category strip
+    const toolsWrap = el('div', 'tool-strip');
+    const makeUtilBtn = (tool: ToolSelection, label: string, svgKind: 'cursor' | 'mine' | 'deconstruct') => {
+      const b = el('button', `tool-btn ${view.selectedTool === tool ? 'active' : ''}`);
+      b.type = 'button';
+      b.title = label;
+      b.setAttribute('aria-label', label);
+      b.append(createToolSvg(svgKind));
+      b.onclick = () => this.actions.onSelectTool(tool);
+      return b;
     };
-    for (const [id, btn] of this.utilBtns) {
-      const active = view.selectedTool === id;
-      setTextIfChanged(btn, utilLabels[id as keyof typeof utilLabels]);
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-primary' : 'btn-secondary'}`);
-      setPressed(btn, active);
-    }
 
-    const row = this.slotsRowEl!;
-    const list =
-      HOTBAR_CATEGORIES.find((c) => c.id === view.activeCategory)?.items ??
-      HOTBAR_CATEGORIES[0].items;
+    toolsWrap.append(
+      makeUtilBtn('cursor', t.tool_cursor, 'cursor'),
+      makeUtilBtn('mine', t.tool_mine, 'mine'),
+      makeUtilBtn('deconstruct', t.tool_deconstruct, 'deconstruct')
+    );
+    catRow.append(toolsWrap);
 
-    if (this.renderedHotbarCat !== view.activeCategory) {
-      this.renderedHotbarCat = view.activeCategory;
-      row.textContent = '';
-      for (const bType of list) {
-        let slotRef = this.slotPool.get(bType);
-        if (!slotRef) {
-          const btn = el('button', 'hotbar-slot');
-          btn.type = 'button';
-          btn.dataset.building = bType;
+    this.slotsRowEl.textContent = '';
+    const activeCat =
+      HOTBAR_CATEGORIES.find((c) => c.id === view.activeCategory) ?? HOTBAR_CATEGORIES[0];
 
-          const img = el('img', 'slot-icon');
-          img.alt = bType;
-          const label = el('span', 'slot-name');
-          const keyBadge = el('span', 'slot-key');
-          const lockBadge = el('span', 'slot-badge slot-lock-badge hidden');
-          lockBadge.append(createLockSvg());
-          const deficitBadge = el('span', 'slot-badge slot-deficit-badge hidden');
-          deficitBadge.append(createAlertSvg());
+    activeCat.items.forEach((bId, idx) => {
+      const def = BUILDINGS[bId];
+      const bInfo = t.buildings[bId];
+      const unlocked = freeBuild || isBuildingUnlocked(world, bId);
+      const affordable = freeBuild || hasResources(world, def.cost);
 
-          btn.append(img, label, keyBadge, lockBadge, deficitBadge);
-          btn.onclick = () => {
-            const curView = this.lastView;
-            const curBundle = getBundle(curView?.locale ?? 'pt-BR');
-            if (btn.dataset.locked === 'true') {
-              this.actions.onPlayUiError();
-              this.showToast(curBundle.msg_tech_locked, true);
-              return;
-            }
-            this.actions.onSelectTool(bType);
-          };
-          slotRef = { btn, img, label, keyBadge, lockBadge, deficitBadge, lastCb: null };
-          this.slotPool.set(bType, slotRef);
-        }
-        row.append(slotRef.btn);
-      }
-    }
-
-    const freeBuild = config.free_build.value >= 1;
-    list.forEach((bType, idx) => {
-      const slotRef = this.slotPool.get(bType)!;
-      const def = BUILDINGS[bType];
-      const unlocked = freeBuild || isBuildingUnlocked(world, bType);
-      const affordable =
-        freeBuild || def.cost.every((c) => (world.stockpile[c.item] ?? 0) >= c.count);
-      const selected = view.selectedTool === bType;
-
-      const cls = `hotbar-slot ${selected ? 'selected' : ''} ${
-        !unlocked ? 'locked' : !affordable ? 'unaffordable' : ''
-      }`;
-      setClassIfChanged(slotRef.btn, cls);
-      setPressed(slotRef.btn, selected);
-      slotRef.btn.dataset.locked = unlocked ? 'false' : 'true';
-      slotRef.btn.setAttribute('aria-disabled', unlocked ? 'false' : 'true');
-
+      const slot = el(
+        'button',
+        `hotbar-slot ${view.selectedTool === bId ? 'selected' : ''} ${!unlocked ? 'locked' : !affordable ? 'unaffordable' : ''}`
+      );
+      slot.type = 'button';
       const costStr = def.cost.map((c) => `${c.count} ${t.items[c.item]}`).join(', ');
-      const statusHint = !unlocked
-        ? ` [${t.status_locked_short}]`
-        : !affordable
-          ? ` [${t.status_unaffordable_short}]`
-          : '';
-      const fullTitle = `${t.buildings[bType].name}${statusHint} — ${t.buildings[bType].desc}\n${costStr}`;
-      if (slotRef.btn.title !== fullTitle) {
-        slotRef.btn.title = fullTitle;
-        slotRef.btn.setAttribute('aria-label', `${t.buildings[bType].name}${statusHint}`);
-      }
-
-      if (slotRef.lastCb !== view.colorblindMode) {
-        slotRef.lastCb = view.colorblindMode;
-        slotRef.img.src = getBuildingIconDataUrl(bType, 36, toSpriteCb(view.colorblindMode));
-      }
-      slotRef.img.alt = t.buildings[bType].name;
-      setTextIfChanged(slotRef.label, t.buildings[bType].name);
+      slot.title = `${bInfo.name} — ${bInfo.desc}${costStr ? ` | ${costStr}` : ''}`;
 
       if (idx < 10) {
-        slotRef.keyBadge.classList.remove('hidden');
-        setTextIfChanged(slotRef.keyBadge, String((idx + 1) % 10));
-      } else {
-        slotRef.keyBadge.classList.add('hidden');
+        slot.append(el('span', 'slot-key', String((idx + 1) % 10)));
       }
+      const img = el('img', 'slot-icon');
+      img.src = getBuildingIconDataUrl(bId, cb);
+      img.alt = bInfo.name;
+      slot.append(img, el('span', 'slot-name', bInfo.name));
 
-      slotRef.lockBadge.classList.toggle('hidden', unlocked);
-      slotRef.deficitBadge.classList.toggle('hidden', !unlocked || affordable);
+      slot.onclick = () => {
+        if (!unlocked) {
+          this.actions.onPlayUiError();
+          this.showToast(t.msg_tech_locked, true);
+          return;
+        }
+        this.actions.onSelectTool(bId);
+      };
+      this.slotsRowEl.append(slot);
     });
+
+    this.hotbarEl.append(catRow, this.slotsRowEl);
   }
 
   private renderInspector(world: WorldState, config: GameConfig, view: HudViewState): void {
-    const b: BuildingEntity | null =
-      view.selectedBuildingId !== null ? world.buildings[view.selectedBuildingId] ?? null : null;
-
+    const id = view.selectedBuildingId;
+    const b: BuildingEntity | null = id !== null ? world.buildings[id] ?? null : null;
     if (!b) {
       this.inspectorEl.classList.add('hidden');
-      this.renderedInspId = null;
-      this.lastInspBufferDigest = '';
+      this.renderedInspectorKey = '';
       return;
     }
 
     this.inspectorEl.classList.remove('hidden');
     const t = getBundle(view.locale);
-    const def = BUILDINGS[b.type];
-    const rebuildNeeded =
-      this.renderedInspId !== b.id ||
-      this.renderedInspLocale !== view.locale ||
-      this.renderedInspCb !== view.colorblindMode;
+    const cb = effectiveSpriteCb(view);
+    const bInfo = t.buildings[b.type];
 
-    if (rebuildNeeded) {
-      this.renderedInspId = b.id;
-      this.renderedInspLocale = view.locale;
-      this.renderedInspCb = view.colorblindMode;
-      this.lastInspBufferDigest = '';
-      this.inspectorEl.textContent = '';
+    // Key includes dynamic counts so buffers stay fresh at 4 Hz HUD tick
+    const bufSig = JSON.stringify(b.inputBuffer) + JSON.stringify(b.outputBuffer) + JSON.stringify(b.inventory);
+    const stateKey = `${b.id}:${b.type}:${b.status}:${Math.ceil(b.hp)}:${b.recipeId}:${b.clock}:${view.locale}:${bufSig}`;
+    if (this.renderedInspectorKey === stateKey) return;
+    this.renderedInspectorKey = stateKey;
 
-      const header = el('div', 'inspector-head');
-      const titleWrap = el('div', 'inspector-title-wrap');
-      const icon = el('img', 'icon-md');
-      icon.src = getBuildingIconDataUrl(b.type, 40, toSpriteCb(view.colorblindMode));
-      icon.alt = t.buildings[b.type].name;
-      const title = el('strong', undefined, t.buildings[b.type].name);
-      titleWrap.append(icon, title);
+    this.inspectorEl.textContent = '';
+    const head = el('div', 'inspector-head');
+    head.append(el('strong', undefined, `${bInfo.name} (#${b.id})`));
+    const closeBtn = el('button', 'btn-icon');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', t.btn_close);
+    closeBtn.append(createCloseSvg());
+    closeBtn.onclick = () => this.actions.onCloseInspector();
+    head.append(closeBtn);
+    this.inspectorEl.append(head);
 
-      const closeBtn = el('button', 'btn btn-xs btn-ghost');
-      closeBtn.type = 'button';
-      closeBtn.id = 'btn-close-inspector';
-      closeBtn.setAttribute('aria-label', t.btn_close);
-      closeBtn.append(createCloseSvg());
-      closeBtn.onclick = () => this.actions.onCloseInspector();
-      header.append(titleWrap, closeBtn);
+    const statusLine = el('div', 'inspector-status');
+    const dot = el('span', 'status-dot');
+    dot.style.background = statusColor(b.status, cb);
+    statusLine.append(
+      dot,
+      el('span', undefined, `${t.statuses[b.status]} | HP ${Math.ceil(b.hp)}/${b.maxHp}`)
+    );
+    this.inspectorEl.append(statusLine, el('p', 'muted-note', bInfo.desc));
 
-      const statusBadge = el('div', 'status-row');
-      const statusDot = el('span', 'status-dot');
-      const statusText = el('span');
-      statusBadge.append(statusDot, statusText);
-      this.inspectorEl.append(header, statusBadge);
+    if (isProcessorType(b.type)) {
+      const recLabel = el('label', 'field-label', t.inspector_recipe);
+      const select = el('select', 'field-select');
+      const autoOpt = el('option', undefined, t.inspector_recipe_auto);
+      autoOpt.value = 'auto';
+      select.append(autoOpt);
 
-      const geoBadge = el('div', 'geo-badge hidden', t.inspector_geo_bonus);
-      this.inspectorEl.append(geoBadge);
-
-      let recipeSelect: HTMLSelectElement | null = null;
-      const recipeOptions = new Map<string, HTMLOptionElement>();
-      if (isProcessorType(b.type)) {
-        const recLabel = el('label', 'field-label', t.inspector_recipe);
-        const selId = `inspector-recipe-${b.id}`;
-        recLabel.htmlFor = selId;
-        recipeSelect = el('select', 'field-select');
-        recipeSelect.id = selId;
-        const optAuto = el('option', undefined, t.inspector_recipe_auto);
-        optAuto.value = 'auto';
-        recipeSelect.append(optAuto);
-
-        for (const r of getRecipesForBuilding(b.type)) {
-          const unlocked = isRecipeUnlocked(world, r, config);
-          const baseName = t.recipes[r.id] ?? r.id;
-          const opt = el(
-            'option',
-            undefined,
-            unlocked ? baseName : `${baseName} [${t.status_locked_short}]`
-          );
-          opt.value = r.id;
-          opt.disabled = !unlocked;
-          recipeSelect.append(opt);
-          recipeOptions.set(r.id, opt);
-        }
-        recipeSelect.value = b.recipeId;
-        recipeSelect.onchange = () => {
-          this.actions.onSetMachineRecipe(b.id, recipeSelect!.value);
-        };
-        this.inspectorEl.append(recLabel, recipeSelect);
+      for (const r of getRecipesForBuilding(b.type)) {
+        const unlocked = isRecipeUnlocked(world, r, config);
+        const opt = el(
+          'option',
+          undefined,
+          `${t.recipes[r.id] ?? r.id}${unlocked ? '' : ` (${t.status_locked_short})`}`
+        );
+        opt.value = r.id;
+        opt.disabled = !unlocked;
+        select.append(opt);
       }
-
-      let ocLabel: HTMLLabelElement | null = null;
-      let ocSlider: HTMLInputElement | null = null;
-      let ocLockedNote: HTMLDivElement | null = null;
-      if (def.power_mw > 0 && b.type !== 'inserter') {
-        ocLabel = el('label', 'field-label');
-        const ocId = `inspector-oc-${b.id}`;
-        ocLabel.htmlFor = ocId;
-        ocSlider = el('input', 'field-range');
-        ocSlider.id = ocId;
-        ocSlider.type = 'range';
-        ocSlider.min = '50';
-        ocSlider.max = '250';
-        ocSlider.step = '25';
-        ocSlider.oninput = () => {
-          this.actions.onSetMachineClock(b.id, Number(ocSlider!.value) / 100);
-        };
-        ocLockedNote = el('div', 'muted-note hidden', t.inspector_overclock_locked);
-        this.inspectorEl.append(ocLabel, ocSlider, ocLockedNote);
-      }
-
-      const buffersWrap = el('div', 'inspector-buffers hidden');
-      buffersWrap.append(el('div', 'field-label', t.inspector_buffers));
-      const buffersGrid = el('div', 'chip-grid');
-      buffersWrap.append(buffersGrid);
-      this.inspectorEl.append(buffersWrap);
-
-      let rotBtn: HTMLButtonElement | null = null;
-      let delBtn: HTMLButtonElement | null = null;
-      if (b.type !== 'orbital_hub') {
-        const btnRow = el('div', 'inspector-actions');
-        rotBtn = el('button', 'btn btn-xs btn-secondary', t.inspector_rotate);
-        rotBtn.type = 'button';
-        rotBtn.onclick = () => this.actions.onRotateBuilding(b.id);
-        delBtn = el('button', 'btn btn-xs btn-danger', t.inspector_dismantle);
-        delBtn.type = 'button';
-        delBtn.onclick = () => this.actions.onRemoveBuilding(b.id);
-        btnRow.append(rotBtn, delBtn);
-        this.inspectorEl.append(btnRow);
-      }
-
-      this.inspRefs = {
-        statusDot,
-        statusText,
-        geoBadge,
-        recipeSelect,
-        recipeOptions,
-        ocLabel,
-        ocSlider,
-        ocLockedNote,
-        buffersWrap,
-        buffersGrid,
-        rotBtn,
-        delBtn,
-        closeBtn,
-      };
+      select.value = b.recipeId || 'auto';
+      select.onchange = () => this.actions.onSetMachineRecipe(b.id, select.value);
+      this.inspectorEl.append(recLabel, select);
     }
 
-    const r = this.inspRefs!;
-    r.statusDot.style.background = statusColor(b.status, toSpriteCb(view.colorblindMode));
-    setTextIfChanged(r.statusText, `${t.statuses[b.status]} | ${b.activePowerMw.toFixed(1)} MW`);
-    r.geoBadge.classList.toggle('hidden', b.geoBonus <= 0);
-
-    if (r.recipeSelect) {
-      for (const rec of getRecipesForBuilding(b.type)) {
-        const opt = r.recipeOptions.get(rec.id);
-        if (!opt) continue;
-        const unlocked = isRecipeUnlocked(world, rec, config);
-        const baseName = t.recipes[rec.id] ?? rec.id;
-        const nextLabel = unlocked ? baseName : `${baseName} [${t.status_locked_short}]`;
-        if (opt.disabled !== !unlocked) opt.disabled = !unlocked;
-        if (opt.textContent !== nextLabel) opt.textContent = nextLabel;
-      }
-      if (document.activeElement !== r.recipeSelect && r.recipeSelect.value !== b.recipeId) {
-        r.recipeSelect.value = b.recipeId;
-      }
-    }
-
-    if (r.ocLabel && r.ocSlider && r.ocLockedNote) {
-      const canClock =
-        config.free_build.value >= 1 || isFeatureUnlocked(world, 'overclock');
-      const clockPct = Math.round(b.clock * 100);
-      const forecastMw = computeOverclockPower(def.power_mw, b.clock, true);
-      setTextIfChanged(
-        r.ocLabel,
-        `${t.inspector_overclock}: ${clockPct}% (${forecastMw.toFixed(1)} MW)`
+    // Overclock control if unlocked
+    if (
+      (isFeatureUnlocked(world, 'overclock') || config.free_build.value >= 1) &&
+      BUILDINGS[b.type].power_mw > 0
+    ) {
+      const mw = computeOverclockPower(BUILDINGS[b.type].power_mw, b.clock, true);
+      const clkLbl = el(
+        'label',
+        'field-label',
+        `${t.inspector_overclock}: ${Math.round(b.clock * 100)}% (${mw.toFixed(1)} MW)`
       );
-      r.ocSlider.disabled = !canClock;
-      if (document.activeElement !== r.ocSlider && r.ocSlider.value !== String(clockPct)) {
-        r.ocSlider.value = String(clockPct);
-      }
-      r.ocLockedNote.classList.toggle('hidden', canClock);
+      const slider = el('input', 'field-range');
+      slider.type = 'range';
+      slider.min = '50';
+      slider.max = '250';
+      slider.step = '25';
+      slider.value = String(Math.round(b.clock * 100));
+      slider.onchange = () => this.actions.onSetMachineClock(b.id, Number(slider.value) / 100);
+      this.inspectorEl.append(clkLbl, slider);
     }
 
-    const bufDigest = JSON.stringify([
-      b.inputBuffer,
-      b.outputBuffer,
-      b.inventory,
-      b.type === 'accumulator' ? Math.round(b.energyMj * 10) : 0,
-    ]);
-    if (bufDigest !== this.lastInspBufferDigest) {
-      this.lastInspBufferDigest = bufDigest;
-      r.buffersGrid.textContent = '';
-
-      const hasInputs = Object.values(b.inputBuffer).some((v) => (v ?? 0) > 0);
-      const hasInv = Object.values(b.inventory).some((v) => (v ?? 0) > 0);
-      const hasAny = hasInputs || b.outputBuffer !== null || hasInv || b.type === 'accumulator';
-      r.buffersWrap.classList.toggle('hidden', !hasAny);
-
-      if (hasAny) {
-        const spriteCb = toSpriteCb(view.colorblindMode);
-        for (const [k, v] of Object.entries(b.inputBuffer)) {
-          if (v && v > 0) {
-            const item = k as ItemId;
-            r.buffersGrid.append(
-              makeItemChip(item, `${t.buf_in} ${v}`, spriteCb, t.items[item]).chip
-            );
-          }
-        }
-        if (b.outputBuffer) {
-          r.buffersGrid.append(
-            makeItemChip(
-              b.outputBuffer.item,
-              `${t.buf_out} ${b.outputBuffer.count}`,
-              spriteCb,
-              t.items[b.outputBuffer.item]
-            ).chip
-          );
-        }
-        for (const [k, v] of Object.entries(b.inventory)) {
-          if (v && v > 0) {
-            const item = k as ItemId;
-            r.buffersGrid.append(
-              makeItemChip(item, String(v), spriteCb, t.items[item]).chip
-            );
-          }
-        }
-        if (b.type === 'accumulator') {
-          r.buffersGrid.append(
-            el(
-              'span',
-              'item-chip',
-              `${b.energyMj.toFixed(1)} / ${def.energy_capacity_mj ?? 180} MJ`
-            )
-          );
-        }
+    // Buffers display
+    const bufWrap = el('div', 'inspector-buffers');
+    const appendMapChips = (prefix: string, map: Partial<Record<ItemId, number>>) => {
+      for (const [k, count] of Object.entries(map)) {
+        if (!count || count <= 0) continue;
+        const item = k as ItemId;
+        const chip = el('span', 'bag-chip');
+        const img = el('img');
+        img.src = getItemIconDataUrl(item, cb);
+        img.alt = t.items[item];
+        chip.append(img, document.createTextNode(`${prefix}: ${count}`));
+        bufWrap.append(chip);
       }
+    };
+    appendMapChips(t.buf_in, b.inputBuffer);
+    appendMapChips('BAG', b.inventory);
+    if (b.outputBuffer && b.outputBuffer.count > 0) {
+      appendMapChips(t.buf_out, { [b.outputBuffer.item]: b.outputBuffer.count });
     }
+    this.inspectorEl.append(bufWrap);
+
+    // Quick manual feed / storage withdraw buttons
+    const actRow = el('div', 'btn-row');
+    if (b.type === 'turret' || b.type === 'generator') {
+      const feedBtn = el('button', 'btn btn-xs btn-accent', t.btn_feed_machine);
+      feedBtn.type = 'button';
+      feedBtn.onclick = () => this.actions.onFeedBuildingFromBag(b.id);
+      actRow.append(feedBtn);
+    }
+    if (b.type === 'storage') {
+      const takeBtn = el('button', 'btn btn-xs btn-accent', t.btn_withdraw_storage);
+      takeBtn.type = 'button';
+      takeBtn.onclick = () => this.actions.onWithdrawStorageToBag(b.id);
+      actRow.append(takeBtn);
+    }
+    if (b.type !== 'outpost_core') {
+      const rotBtn = el('button', 'btn btn-xs btn-secondary', t.inspector_rotate);
+      rotBtn.type = 'button';
+      rotBtn.onclick = () => this.actions.onRotateBuilding(b.id);
+
+      const delBtn = el('button', 'btn btn-xs btn-danger', t.inspector_dismantle);
+      delBtn.type = 'button';
+      delBtn.onclick = () => this.actions.onRemoveBuilding(b.id);
+      actRow.append(rotBtn, delBtn);
+    }
+    this.inspectorEl.append(actRow);
   }
 
   private renderModal(world: WorldState, config: GameConfig, view: HudViewState): void {
-    const t = getBundle(view.locale);
-
     if (view.activeModal === 'none') {
-      if (this.renderedModalId !== 'none') {
-        this.modalEl.classList.add('hidden');
-        this.renderedModalId = 'none';
-        this.techRefs = null;
-        this.statsRefs = null;
-        this.victoryRefs = null;
-        this.tweakRefs = null;
-        this.bpSavedContainer = null;
-        this.bpTextarea = null;
-
-        const prev = this.previouslyFocusedEl;
-        this.previouslyFocusedEl = null;
-        if (prev && prev.isConnected) {
-          prev.focus();
-        }
-      }
+      this.modalEl.classList.add('hidden');
+      this.renderedModalId = 'none';
       return;
     }
 
-    const wasClosed = this.renderedModalId === 'none';
-    if (wasClosed) {
-      this.previouslyFocusedEl = document.activeElement as HTMLElement | null;
-      this.modalEl.classList.remove('hidden');
-    }
+    this.modalEl.classList.remove('hidden');
+    // For dynamic modals (handcraft, stats, tech), rebuild cleanly on HUD refresh so counts stay live
+    const isStaticModal =
+      view.activeModal === 'tweak' ||
+      view.activeModal === 'blueprints' ||
+      view.activeModal === 'save' ||
+      view.activeModal === 'help';
 
-    const titleText =
-      view.activeModal === 'tech'
-        ? `${t.btn_tech} & ${t.phase_label}`
-        : view.activeModal === 'stats'
-          ? t.btn_stats
-          : view.activeModal === 'blueprints'
-            ? t.btn_blueprints
-            : view.activeModal === 'tweak'
-              ? t.tweak_title
-              : view.activeModal === 'save'
-                ? t.save_title
-                : view.activeModal === 'victory'
-                  ? t.victory_title
-                  : t.help_title;
-    setTextIfChanged(this.modalTitleEl, titleText);
-    this.modalCloseBtn.setAttribute('aria-label', t.btn_close);
-
-    const bpSig =
-      view.activeModal === 'blueprints'
-        ? view.savedBlueprints.map((b) => `${b.name}:${b.entries.length}`).join('|')
-        : '';
-
-    const needRebuild =
-      this.renderedModalId !== view.activeModal ||
-      this.renderedModalLocale !== view.locale ||
-      this.renderedModalCb !== view.colorblindMode;
-
-    if (needRebuild) {
-      const prevScroll =
-        this.renderedModalId === view.activeModal ? this.modalBodyEl.scrollTop : 0;
-      const prevFocusId =
-        !wasClosed && document.activeElement instanceof HTMLElement
-          ? document.activeElement.id
-          : '';
-
-      this.renderedModalId = view.activeModal;
-      this.renderedModalLocale = view.locale;
-      this.renderedModalCb = view.colorblindMode;
-      this.renderedSavedBpSig = bpSig;
-
-      this.techRefs = null;
-      this.statsRefs = null;
-      this.victoryRefs = null;
-      this.tweakRefs = null;
-      this.bpSavedContainer = null;
-      this.bpTextarea = null;
-
-      this.modalBodyEl.textContent = '';
-      this.buildModalBody(world, config, view);
-      this.modalBodyEl.scrollTop = prevScroll;
-
-      if (wasClosed) {
-        const focusables = queryFocusables(this.modalBoxEl);
-        if (focusables.length > 0) focusables[0].focus();
-        else this.modalBoxEl.focus();
-      } else if (prevFocusId) {
-        const target = document.getElementById(prevFocusId);
-        if (target) target.focus();
-      }
+    if (
+      isStaticModal &&
+      this.renderedModalId === view.activeModal &&
+      this.renderedModalLocale === view.locale
+    ) {
       return;
     }
 
-    // In-place non-destructive updates for open modals
-    if (view.activeModal === 'tech') {
-      this.patchTechModal(world);
-    } else if (view.activeModal === 'stats') {
-      this.patchStatsModal(world);
-    } else if (view.activeModal === 'victory') {
-      this.patchVictoryModal(world, view);
-    } else if (view.activeModal === 'tweak') {
-      this.patchTweakModal(config, view);
-    } else if (view.activeModal === 'blueprints') {
-      if (this.bpTextarea && document.activeElement !== this.bpTextarea && view.lastBpCode) {
-        if (this.bpTextarea.value !== view.lastBpCode) {
-          this.bpTextarea.value = view.lastBpCode;
-        }
-      }
-      if (bpSig !== this.renderedSavedBpSig && this.bpSavedContainer) {
-        this.renderedSavedBpSig = bpSig;
-        this.rebuildSavedBlueprintsSection(view);
-      }
-    }
-  }
+    this.renderedModalId = view.activeModal;
+    this.renderedModalLocale = view.locale;
 
-  private buildModalBody(world: WorldState, config: GameConfig, view: HudViewState): void {
     const t = getBundle(view.locale);
-    const body = this.modalBodyEl;
+    const cb = effectiveSpriteCb(view);
+    this.modalBoxEl.textContent = '';
+
+    const titleMap: Record<Exclude<ModalId, 'none'>, string> = {
+      handcraft: t.handcraft_title,
+      tech: t.btn_tech,
+      stats: t.btn_stats,
+      blueprints: t.btn_blueprints,
+      tweak: t.tweak_title,
+      save: t.save_title,
+      help: t.help_title,
+      victory: t.victory_title,
+      gameover: t.gameover_title,
+    };
+
+    const head = el('div', 'modal-head');
+    head.append(el('h2', undefined, titleMap[view.activeModal]));
+    if (view.activeModal !== 'gameover') {
+      const closeBtn = el('button', 'btn-icon');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', t.btn_close);
+      closeBtn.append(createCloseSvg());
+      closeBtn.onclick = () => this.actions.onOpenModal('none');
+      head.append(closeBtn);
+    }
+    this.modalBoxEl.append(head);
+
+    const body = el('div', 'modal-body');
+    this.modalBoxEl.append(body);
+
+    if (view.activeModal === 'handcraft') {
+      body.append(el('p', 'muted-note', t.handcraft_hint));
+      const grid = el('div', 'handcraft-grid');
+      for (const r of HAND_CRAFT_RECIPES) {
+        const card = el('div', 'handcraft-card');
+        const out = r.outputs[0];
+        const top = el('div', 'stock-item');
+        const img = el('img');
+        img.src = getItemIconDataUrl(out.item, cb);
+        img.alt = t.items[out.item];
+        img.width = 24;
+        img.height = 24;
+        top.append(img, el('strong', undefined, t.recipes[r.id] ?? r.id));
+
+        const costRow = el('div', 'tech-costs');
+        for (const inp of r.inputs) {
+          const avail = getAvailableBuildItemCount(world, inp.item);
+          costRow.append(
+            el(
+              'span',
+              avail >= inp.count ? 'badge-ok' : 'badge-warn',
+              `${t.items[inp.item]}: ${avail}/${inp.count}`
+            )
+          );
+        }
+
+        const canCraft = config.free_build.value >= 1 || hasResources(world, r.inputs);
+        const btn = el('button', 'btn btn-xs btn-primary', `${t.btn_handcraft.split(' ')[0]} (+${out.count})`);
+        btn.type = 'button';
+        btn.disabled = !canCraft;
+        btn.onclick = () => this.actions.onHandCraft(r.id);
+
+        card.append(top, costRow, btn);
+        grid.append(card);
+      }
+      body.append(grid);
+      return;
+    }
 
     if (view.activeModal === 'tech') {
-      const grid = el('div', 'tech-grid');
-      const cards: TechCardRef[] = [];
-      const spriteCb = toSpriteCb(view.colorblindMode);
-
+      const list = el('div', 'tech-list');
       for (const tech of TECHS) {
-        const card = el('div', 'tech-card');
-        const titleEl = el('h3', undefined, t.techs[tech.id].name);
-        const descEl = el('p', 'muted-note', t.techs[tech.id].desc);
-        const costs = el('div', 'chip-grid');
-        const chips: TechCardRef['chips'] = [];
-        for (const req of tech.cost) {
-          const { chip, img, txt } = makeItemChip(
-            req.item,
-            `0/${req.count}`,
-            spriteCb,
-            t.items[req.item]
-          );
+        const done = world.unlockedTechs.includes(tech.id);
+        const avail = canStartTech(world, tech.id);
+        const info = t.techs[tech.id] ?? { name: tech.id, desc: '' };
+
+        const card = el('div', `tech-card ${done ? 'done' : world.activeTechId === tech.id ? 'active' : ''}`);
+        card.append(el('strong', undefined, info.name), el('p', 'muted-note', info.desc));
+
+        const costs = el('div', 'tech-costs');
+        const prog = world.techProgress[tech.id] ?? {};
+        const rem: ItemStack[] = [];
+        for (const c of tech.cost) {
+          const delivered = done ? c.count : prog[c.item] ?? 0;
+          if (c.count - delivered > 0) rem.push({ item: c.item, count: c.count - delivered });
+          const chip = el('span', 'req-chip');
+          const img = el('img');
+          img.src = getItemIconDataUrl(c.item, cb);
+          img.alt = t.items[c.item];
+          img.width = 16;
+          img.height = 16;
+          chip.append(img, document.createTextNode(`${delivered}/${c.count}`));
           costs.append(chip);
-          chips.push({ item: req.item, count: req.count, img, txt, lastCb: view.colorblindMode });
         }
+        card.append(costs);
 
-        const doneBadge = el('span', 'badge-ok hidden', t.unlocked);
-        const btnRow = el('div', 'btn-row hidden');
-        const focusBtn = el('button', 'btn btn-xs btn-secondary', t.tech_focus_lab);
-        focusBtn.type = 'button';
-        focusBtn.onclick = () => this.actions.onSetActiveTech(tech.id);
+        if (done) {
+          card.append(el('span', 'badge-ok', t.unlocked));
+        } else if (avail) {
+          const row = el('div', 'btn-row');
+          const unlockBtn = el('button', 'btn btn-xs btn-primary', t.btn_unlock_stockpile);
+          unlockBtn.type = 'button';
+          unlockBtn.disabled = !hasCombinedCoreResources(world, rem);
+          unlockBtn.onclick = () => this.actions.onUnlockTech(tech.id);
 
-        const unlockBtn = el('button', 'btn btn-xs btn-primary', t.btn_unlock_stockpile);
-        unlockBtn.type = 'button';
-        unlockBtn.onclick = () => this.actions.onUnlockTech(tech.id);
-
-        btnRow.append(focusBtn, unlockBtn);
-        const lockedNote = el('span', 'muted-note hidden', t.locked_prereq);
-
-        card.append(titleEl, descEl, costs, doneBadge, btnRow, lockedNote);
-        grid.append(card);
-        cards.push({
-          techId: tech.id,
-          card,
-          titleEl,
-          descEl,
-          chips,
-          doneBadge,
-          btnRow,
-          focusBtn,
-          unlockBtn,
-          lockedNote,
-        });
-      }
-
-      const phasesHead = el('h3', 'section-title', t.phase_label);
-      const phaseList = el('div', 'phase-list');
-      const phases: PhaseRowRef[] = [];
-
-      for (const ph of ORBITAL_PHASES) {
-        const row = el('div', 'phase-row');
-        const titleEl = el('strong', undefined, t.phases[ph.id]);
-        const chipGrid = el('div', 'chip-grid');
-        const chips: PhaseRowRef['chips'] = [];
-        for (const req of ph.requirements) {
-          const { chip, img, txt } = makeItemChip(
-            req.item,
-            `0/${req.count}`,
-            spriteCb,
-            t.items[req.item]
-          );
-          chipGrid.append(chip);
-          chips.push({ item: req.item, count: req.count, img, txt, lastCb: view.colorblindMode });
+          const focusBtn = el('button', 'btn btn-xs btn-secondary', t.tech_focus_lab);
+          focusBtn.type = 'button';
+          focusBtn.onclick = () => this.actions.onSetActiveTech(tech.id);
+          row.append(unlockBtn, focusBtn);
+          card.append(row);
+        } else {
+          card.append(el('span', 'muted-note', t.locked_prereq));
         }
-        row.append(titleEl, chipGrid);
-        phaseList.append(row);
-        phases.push({ phaseId: ph.id, row, titleEl, chips });
+        list.append(card);
       }
-
-      body.append(grid, phasesHead, phaseList);
-      this.techRefs = { cards, phases };
-      this.patchTechModal(world);
+      body.append(list);
       return;
     }
 
     if (view.activeModal === 'stats') {
-      const spriteCb = toSpriteCb(view.colorblindMode);
-      body.append(el('h3', 'section-title', t.stats_stockpile));
-      const stockGrid = el('div', 'chip-grid');
-      const stockChips = new Map<ItemId, { img: HTMLImageElement; txt: HTMLSpanElement }>();
-      for (const item of ITEM_IDS) {
-        const { chip, img, txt } = makeItemChip(
-          item,
-          `${t.items[item]}: 0`,
-          spriteCb
-        );
-        stockGrid.append(chip);
-        stockChips.set(item, { img, txt });
-      }
-      body.append(stockGrid);
-
-      body.append(el('h3', 'section-title', t.stats_rates));
-      const table = el('div', 'rates-table');
-      const rateRows = new Map<
-        ItemId,
-        {
-          row: HTMLDivElement;
-          img: HTMLImageElement;
-          chipTxt: HTMLSpanElement;
-          pos: HTMLSpanElement;
-          neg: HTMLSpanElement;
+      const renderStockGrid = (map: Partial<Record<ItemId, number>>) => {
+        const g = el('div', 'stock-grid');
+        for (const item of ITEM_IDS) {
+          const count = map[item] ?? 0;
+          const cell = el('div', 'stock-item');
+          const img = el('img');
+          img.src = getItemIconDataUrl(item, cb);
+          img.alt = t.items[item];
+          img.width = 20;
+          img.height = 20;
+          cell.append(img, el('span', undefined, `${t.items[item]}: `), el('strong', undefined, String(count)));
+          g.append(cell);
         }
-      >();
-      for (const item of ITEM_IDS) {
-        const row = el('div', 'rate-row hidden');
-        const { chip, img, txt: chipTxt } = makeItemChip(item, t.items[item], spriteCb);
-        const pos = el('span', 'rate-val pos', `+0${t.unit_per_min}`);
-        const neg = el('span', 'rate-val neg', `-0${t.unit_per_min}`);
-        row.append(chip, pos, neg);
-        table.append(row);
-        rateRows.set(item, { row, img, chipTxt, pos, neg });
-      }
-      const emptyRatesNote = el('p', 'muted-note hidden', `0 ${t.unit_per_min}`);
-      table.append(emptyRatesNote);
-      body.append(table);
-
-      body.append(el('h3', 'section-title', t.stats_diagnostics));
-      const diag = el('div', 'chip-grid');
-      const no_power = el('span', 'item-chip');
-      const input_starved = el('span', 'item-chip');
-      const output_full = el('span', 'item-chip');
-      const unpaired = el('span', 'item-chip');
-      diag.append(no_power, input_starved, output_full, unpaired);
-      body.append(diag);
-
-      this.statsRefs = {
-        stockChips,
-        rateRows,
-        emptyRatesNote,
-        diagChips: { no_power, input_starved, output_full, unpaired },
+        return g;
       };
-      this.patchStatsModal(world);
+
+      body.append(
+        el('h3', 'section-title', t.stats_bag),
+        renderStockGrid(world.player.inventory),
+        el('h3', 'section-title', t.stats_stockpile),
+        renderStockGrid(world.stockpile)
+      );
+
+      const rates = getRollingRates(world);
+      body.append(el('h3', 'section-title', t.stats_rates));
+      const rateGrid = el('div', 'stock-grid');
+      for (const item of ITEM_IDS) {
+        const prod = rates.producedPerMin[item] ?? 0;
+        const cons = rates.consumedPerMin[item] ?? 0;
+        if (prod === 0 && cons === 0) continue;
+        const row = el('div', 'stock-item');
+        row.append(
+          el('span', undefined, `${t.items[item]}: `),
+          el('span', 'rate-val pos', `+${prod}${t.unit_per_min}`),
+          el('span', 'rate-val neg', ` -${cons}${t.unit_per_min}`)
+        );
+        rateGrid.append(row);
+      }
+      body.append(rateGrid);
       return;
     }
 
     if (view.activeModal === 'blueprints') {
-      const capBtn = el('button', 'btn btn-primary', t.bp_capture);
+      const capBtn = el('button', 'btn btn-accent', t.bp_capture);
       capBtn.type = 'button';
       capBtn.onclick = () => {
         this.actions.onOpenModal('none');
         this.actions.onSelectTool('bp_copy');
       };
-      body.append(capBtn);
+      body.append(capBtn, el('h3', 'section-title', t.bp_import_export));
 
-      body.append(el('h3', 'section-title', t.bp_import_export));
       const textArea = el('textarea', 'bp-textarea');
       textArea.value = view.lastBpCode;
       textArea.placeholder = 'SLBP1:...';
-      textArea.setAttribute('aria-label', t.bp_import_export);
-      this.bpTextarea = textArea;
-
       const impBtn = el('button', 'btn btn-xs btn-primary', t.bp_import_btn);
       impBtn.type = 'button';
       impBtn.onclick = () => this.actions.onImportBlueprint(textArea.value);
       body.append(textArea, impBtn);
 
-      this.bpSavedContainer = el('div', 'bp-saved-section');
-      body.append(this.bpSavedContainer);
-      this.rebuildSavedBlueprintsSection(view);
-
-      body.append(el('h3', 'section-title', t.bp_starters));
-      body.append(this.createBpGrid(STARTER_BLUEPRINTS, t));
+      if (view.savedBlueprints.length > 0) {
+        body.append(el('h3', 'section-title', t.bp_saved), this.createBpGrid(view.savedBlueprints, t));
+      }
+      body.append(el('h3', 'section-title', t.bp_starters), this.createBpGrid(STARTER_BLUEPRINTS, t));
       return;
     }
 
     if (view.activeModal === 'tweak') {
-      body.append(el('h3', 'section-title', t.a11y_section_title));
-      const a11yGroup = el('div', 'a11y-panel');
-
-      const scaleRow = el('div', 'tweak-row');
-      const scaleHead = el('div', 'tweak-head');
-      scaleHead.append(el('strong', undefined, t.btn_scale));
-      const scaleBtnsWrap = el('div', 'btn-row');
-      const scaleBtns = new Map<UiScale, HTMLButtonElement>();
-      for (const s of UI_SCALES) {
-        const b = el('button', 'btn btn-xs btn-ghost', `${Math.round(s * 100)}%`);
-        b.type = 'button';
-        b.onclick = () => this.actions.onSetTextScale(s);
-        scaleBtns.set(s, b);
-        scaleBtnsWrap.append(b);
-      }
-      scaleRow.append(scaleHead, scaleBtnsWrap);
-
-      const cbRow = el('div', 'tweak-row');
-      const cbHead = el('div', 'tweak-head');
-      cbHead.append(el('strong', undefined, t.btn_color_mode));
-      const cbBtnsWrap = el('div', 'btn-row');
-      const cbBtns = new Map<ColorblindMode, HTMLButtonElement>();
-      for (const m of COLORBLIND_MODES) {
-        const b = el('button', 'btn btn-xs btn-ghost', t.cb_modes[m]);
-        b.type = 'button';
-        b.onclick = () => this.actions.onSetColorblindMode(m);
-        cbBtns.set(m, b);
-        cbBtnsWrap.append(b);
-      }
-      cbRow.append(cbHead, cbBtnsWrap);
-
-      const motionRow = el('div', 'tweak-row');
-      const motionHead = el('div', 'tweak-head');
-      motionHead.append(el('strong', undefined, t.btn_reduced_motion));
-      const motionBtn = el('button', 'btn btn-xs btn-ghost');
-      motionBtn.type = 'button';
-      motionBtn.onclick = () => this.actions.onToggleReducedMotion();
-      motionRow.append(motionHead, motionBtn);
-
-      a11yGroup.append(scaleRow, cbRow, motionRow);
-      body.append(a11yGroup);
-
-      body.append(el('h3', 'section-title', t.audio_section_title));
-      const audioGroup = el('div', 'a11y-panel');
-      const audioSliders = new Map<AudioBusId, { input: HTMLInputElement; valSpan: HTMLSpanElement }>();
-      const busSpecs: Array<[AudioBusId, string]> = [
-        ['master', t.audio_master],
-        ['sfx', t.audio_sfx],
-        ['ui', t.audio_ui],
-        ['ambient', t.audio_ambient],
-      ];
-      for (const [bus, labelText] of busSpecs) {
-        const row = el('div', 'tweak-row');
-        const top = el('div', 'tweak-head');
-        const lbl = el('label', undefined, labelText);
-        const inputId = `audio-bus-${bus}`;
-        lbl.htmlFor = inputId;
-        const pct = Math.round((view.audioVolumes[bus] ?? 0.8) * 100);
-        const valSpan = el('span', 'badge-ok', `${pct}%`);
-        top.append(lbl, valSpan);
-
-        const slider = el('input', 'field-range');
-        slider.id = inputId;
-        slider.type = 'range';
-        slider.min = '0';
-        slider.max = '100';
-        slider.step = '5';
-        slider.value = String(pct);
-        slider.oninput = () => {
-          const p = Number(slider.value);
-          valSpan.textContent = `${p}%`;
-          this.actions.onSetAudioVolume(bus, p / 100);
-        };
-        row.append(top, slider);
-        audioGroup.append(row);
-        audioSliders.set(bus, { input: slider, valSpan });
-      }
-
-      const monoRow = el('div', 'tweak-row');
-      const monoHead = el('div', 'tweak-head');
-      monoHead.append(el('strong', undefined, t.audio_mono));
-      const monoBtn = el('button', 'btn btn-xs btn-ghost');
-      monoBtn.type = 'button';
-      monoBtn.id = 'btn-audio-mono';
-      monoBtn.onclick = () => this.actions.onToggleAudioMono();
-      monoRow.append(monoHead, monoBtn);
-      audioGroup.append(monoRow);
-      body.append(audioGroup);
-
-      body.append(el('h3', 'section-title', t.tweak_title));
       const list = el('div', 'tweak-list');
-      const sliders = new Map<keyof GameConfig, { input: HTMLInputElement; valSpan: HTMLSpanElement }>();
-
       for (const [key, knob] of Object.entries(config) as Array<
         [keyof GameConfig, GameConfig[keyof GameConfig]]
       >) {
         const row = el('div', 'tweak-row');
         const top = el('div', 'tweak-head');
-        const lbl = el('label', undefined, t.tweak_labels[key] ?? key);
-        const inputId = `tweak-knob-${key}`;
-        lbl.htmlFor = inputId;
         const valSpan = el('span', 'badge-ok', String(knob.value));
-        top.append(lbl, valSpan);
-
-        const desc = el('div', 'muted-note', t.tweak_descs[key] ?? knob.description);
+        top.append(el('strong', undefined, t.tweak_labels[key] ?? key), valSpan);
         const slider = el('input', 'field-range');
-        slider.id = inputId;
         slider.type = 'range';
         slider.min = String(knob.min);
         slider.max = String(knob.max);
@@ -1930,23 +1320,21 @@ export class FactoryHud {
           valSpan.textContent = String(val);
           this.actions.onSetConfigKnob(key, val);
         };
-        row.append(top, desc, slider);
+        row.append(top, el('div', 'muted-note', t.tweak_descs[key] ?? knob.description), slider);
         list.append(row);
-        sliders.set(key, { input: slider, valSpan });
       }
-
       const resetBtn = el('button', 'btn btn-secondary', t.tweak_reset);
       resetBtn.type = 'button';
-      resetBtn.onclick = () => this.actions.onResetConfig();
+      resetBtn.onclick = () => {
+        this.actions.onResetConfig();
+        this.renderedModalId = 'none';
+      };
       body.append(list, resetBtn);
-
-      this.tweakRefs = { sliders, audioSliders, monoBtn, scaleBtns, cbBtns, motionBtn };
-      this.patchTweakModal(config, view);
       return;
     }
 
     if (view.activeModal === 'save') {
-      const row = el('div', 'btn-col');
+      const col = el('div', 'btn-col');
       const btnLocal = el('button', 'btn btn-primary', t.save_local);
       btnLocal.type = 'button';
       btnLocal.onclick = () => this.actions.onSaveLocal();
@@ -1968,65 +1356,69 @@ export class FactoryHud {
       fileInput.type = 'file';
       fileInput.accept = '.json,application/json';
       fileInput.className = 'hidden';
-      fileInput.onchange = async () => {
+      fileInput.onchange = () => {
         const file = fileInput.files?.[0];
-        fileInput.value = '';
         if (!file) return;
         if (file.size > MAX_SAVE_FILE_BYTES) {
-          this.actions.onPlayUiError();
-          this.showToast(getBundle(this.lastView?.locale ?? 'pt-BR').msg_save_too_large, true);
+          this.showToast(t.msg_save_too_large, true);
           return;
         }
-        const text = await file.text();
-        this.actions.onImportSaveText(text);
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            this.actions.onImportSaveText(reader.result);
+          }
+        };
+        reader.readAsText(file);
       };
 
       const btnImport = el('button', 'btn btn-secondary', t.save_import);
       btnImport.type = 'button';
       btnImport.onclick = () => fileInput.click();
 
-      const btnNew = el('button', 'btn btn-danger', t.save_new_seed);
-      btnNew.type = 'button';
-      btnNew.onclick = () => this.actions.onNewPlanetSeed();
+      const btnSeed = el('button', 'btn btn-accent', t.save_new_seed);
+      btnSeed.type = 'button';
+      btnSeed.onclick = () => this.actions.onNewPlanetSeed();
 
-      const btnHelp = el('button', 'btn btn-ghost', t.btn_help);
-      btnHelp.type = 'button';
-      btnHelp.onclick = () => this.actions.onOpenModal('help');
-
-      row.append(btnLocal, btnExport, btnImport, fileInput, btnNew, btnHelp);
-      body.append(row);
-      return;
-    }
-
-    if (view.activeModal === 'victory') {
-      body.append(el('p', undefined, t.victory_desc));
-      const metrics = el('div', 'chip-grid');
-      const ticks = el('span', 'item-chip');
-      const launches = el('span', 'item-chip');
-      const power = el('span', 'item-chip');
-      const buildings = el('span', 'item-chip');
-      metrics.append(ticks, launches, power, buildings);
-
-      const contBtn = el('button', 'btn btn-primary', t.victory_continue);
-      contBtn.type = 'button';
-      contBtn.onclick = () => this.actions.onDismissVictory();
-
-      body.append(metrics, contBtn);
-      this.victoryRefs = { ticks, launches, power, buildings };
-      this.patchVictoryModal(world, view);
+      col.append(btnLocal, btnExport, btnImport, fileInput, btnSeed);
+      body.append(col);
       return;
     }
 
     if (view.activeModal === 'help') {
-      const list = el('ul', 'help-list');
-      for (const ln of t.help_lines) {
-        list.append(el('li', undefined, ln));
+      const ul = el('ul', 'help-list');
+      for (const line of t.help_lines) {
+        ul.append(el('li', undefined, line));
       }
-      body.append(list);
+      body.append(ul);
+      return;
+    }
+
+    if (view.activeModal === 'victory' || view.activeModal === 'gameover') {
+      const isWin = view.activeModal === 'victory';
+      body.append(el('p', undefined, isWin ? t.victory_desc : t.gameover_desc));
+      const metrics = el('div', 'stock-grid');
+      metrics.append(
+        el('div', 'stock-item', `${t.victory_metric_ticks}: ${world.tick}`),
+        el('div', 'stock-item', `${t.victory_metric_launches}: ${world.orbitalLaunches}`),
+        el('div', 'stock-item', `${t.victory_metric_kills}: ${world.wave.totalKilled}`),
+        el('div', 'stock-item', `${t.victory_metric_buildings}: ${Object.keys(world.buildings).length}`)
+      );
+      const cta = el(
+        'button',
+        'btn btn-primary',
+        isWin ? t.victory_continue : t.gameover_restart
+      );
+      cta.type = 'button';
+      cta.onclick = () => {
+        if (isWin) this.actions.onDismissVictory();
+        else this.actions.onStartNew();
+      };
+      body.append(metrics, cta);
     }
   }
 
-  private createBpGrid(list: BlueprintData[], t: ReturnType<typeof getBundle>): HTMLDivElement {
+  private createBpGrid(list: BlueprintData[], t: LocalizationBundle): HTMLElement {
     const grid = el('div', 'bp-grid');
     for (const bp of list) {
       const card = el('div', 'bp-card');
@@ -2050,190 +1442,5 @@ export class FactoryHud {
       grid.append(card);
     }
     return grid;
-  }
-
-  private rebuildSavedBlueprintsSection(view: HudViewState): void {
-    if (!this.bpSavedContainer) return;
-    const t = getBundle(view.locale);
-    this.bpSavedContainer.textContent = '';
-    if (view.savedBlueprints.length === 0) return;
-    this.bpSavedContainer.append(
-      el('h3', 'section-title', t.bp_saved),
-      this.createBpGrid(view.savedBlueprints, t)
-    );
-  }
-
-  private patchTechModal(world: WorldState): void {
-    if (!this.techRefs) return;
-    const activeEl = document.activeElement as HTMLElement | null;
-    let lostFocusInsideCard = false;
-
-    for (const ref of this.techRefs.cards) {
-      const done = world.unlockedTechs.includes(ref.techId);
-      const avail = canStartTech(world, ref.techId);
-      const isActive = world.activeTechId === ref.techId;
-
-      setClassIfChanged(
-        ref.card,
-        `tech-card ${done ? 'done' : isActive ? 'active' : ''}`
-      );
-
-      const prog = world.techProgress[ref.techId] ?? {};
-      for (const ch of ref.chips) {
-        const cur = done ? ch.count : prog[ch.item] ?? 0;
-        setTextIfChanged(ch.txt, `${cur}/${ch.count}`);
-      }
-
-      if (activeEl && ref.btnRow.contains(activeEl) && (done || !avail)) {
-        lostFocusInsideCard = true;
-      }
-
-      ref.doneBadge.classList.toggle('hidden', !done);
-      ref.btnRow.classList.toggle('hidden', done || !avail);
-      ref.lockedNote.classList.toggle('hidden', done || avail);
-
-      setClassIfChanged(
-        ref.focusBtn,
-        `btn btn-xs ${isActive ? 'btn-accent' : 'btn-secondary'}`
-      );
-      setPressed(ref.focusBtn, isActive);
-    }
-
-    if (lostFocusInsideCard) {
-      const focusables = queryFocusables(this.modalBoxEl);
-      if (focusables.length > 0) focusables[0].focus();
-      else this.modalCloseBtn.focus();
-    }
-
-    this.techRefs.phases.forEach((phRef, idx) => {
-      const done = idx < world.phaseIndex;
-      const active = idx === world.phaseIndex;
-      setClassIfChanged(phRef.row, `phase-row ${done ? 'done' : active ? 'active' : ''}`);
-      for (const ch of phRef.chips) {
-        const val = done ? ch.count : active ? world.phaseDelivered[ch.item] ?? 0 : 0;
-        setTextIfChanged(ch.txt, `${val}/${ch.count}`);
-      }
-    });
-  }
-
-  private patchStatsModal(world: WorldState): void {
-    if (!this.statsRefs) return;
-    const t = getBundle(this.lastView?.locale ?? 'pt-BR');
-
-    for (const item of ITEM_IDS) {
-      const ref = this.statsRefs.stockChips.get(item);
-      if (ref) {
-        const count = world.stockpile[item] ?? 0;
-        setTextIfChanged(ref.txt, `${t.items[item]}: ${count}`);
-      }
-    }
-
-    const rates = getRollingRates(world);
-    let anyRates = false;
-    for (const item of ITEM_IDS) {
-      const ref = this.statsRefs.rateRows.get(item);
-      if (!ref) continue;
-      const p = rates.producedPerMin[item] ?? 0;
-      const c = rates.consumedPerMin[item] ?? 0;
-      if (p === 0 && c === 0) {
-        ref.row.classList.add('hidden');
-      } else {
-        anyRates = true;
-        ref.row.classList.remove('hidden');
-        setTextIfChanged(ref.pos, `+${p}${t.unit_per_min}`);
-        setTextIfChanged(ref.neg, `-${c}${t.unit_per_min}`);
-      }
-    }
-    this.statsRefs.emptyRatesNote.classList.toggle('hidden', anyRates);
-
-    const counts = { no_power: 0, input_starved: 0, output_full: 0, unpaired: 0 };
-    for (const b of Object.values(world.buildings)) {
-      if (b.status in counts) counts[b.status as keyof typeof counts] += 1;
-    }
-    setTextIfChanged(this.statsRefs.diagChips.no_power, `${t.statuses.no_power}: ${counts.no_power}`);
-    setTextIfChanged(
-      this.statsRefs.diagChips.input_starved,
-      `${t.statuses.input_starved}: ${counts.input_starved}`
-    );
-    setTextIfChanged(
-      this.statsRefs.diagChips.output_full,
-      `${t.statuses.output_full}: ${counts.output_full}`
-    );
-    setTextIfChanged(this.statsRefs.diagChips.unpaired, `${t.statuses.unpaired}: ${counts.unpaired}`);
-  }
-
-  private patchVictoryModal(world: WorldState, view: HudViewState): void {
-    if (!this.victoryRefs) return;
-    const t = getBundle(view.locale);
-    setTextIfChanged(this.victoryRefs.ticks, `${t.victory_metric_ticks}: ${world.tick}`);
-    setTextIfChanged(
-      this.victoryRefs.launches,
-      `${t.victory_metric_launches}: ${world.orbitalLaunches}`
-    );
-    setTextIfChanged(
-      this.victoryRefs.power,
-      `${t.victory_metric_power}: ${world.power.generatedMw.toFixed(0)} MW`
-    );
-    setTextIfChanged(
-      this.victoryRefs.buildings,
-      `${t.victory_metric_buildings}: ${Object.keys(world.buildings).length}`
-    );
-  }
-
-  private patchTweakModal(config: GameConfig, view: HudViewState): void {
-    if (!this.tweakRefs) return;
-    const t = getBundle(view.locale);
-
-    for (const [key, ref] of this.tweakRefs.sliders) {
-      const val = config[key].value;
-      setTextIfChanged(ref.valSpan, String(val));
-      if (document.activeElement !== ref.input && ref.input.value !== String(val)) {
-        ref.input.value = String(val);
-      }
-    }
-
-    for (const [bus, ref] of this.tweakRefs.audioSliders) {
-      const pct = Math.round((view.audioVolumes[bus] ?? 0.8) * 100);
-      setTextIfChanged(ref.valSpan, `${pct}%`);
-      if (document.activeElement !== ref.input && ref.input.value !== String(pct)) {
-        ref.input.value = String(pct);
-      }
-    }
-
-    if (this.tweakRefs.monoBtn) {
-      setTextIfChanged(
-        this.tweakRefs.monoBtn,
-        view.audioMono ? t.state_on : t.state_off
-      );
-      setClassIfChanged(
-        this.tweakRefs.monoBtn,
-        `btn btn-xs ${view.audioMono ? 'btn-accent' : 'btn-ghost'}`
-      );
-      setPressed(this.tweakRefs.monoBtn, view.audioMono);
-    }
-
-    for (const [scale, btn] of this.tweakRefs.scaleBtns) {
-      const active = view.uiScale === scale;
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-accent' : 'btn-ghost'}`);
-      setPressed(btn, active);
-    }
-
-    for (const [mode, btn] of this.tweakRefs.cbBtns) {
-      const active = view.colorblindMode === mode;
-      setClassIfChanged(btn, `btn btn-xs ${active ? 'btn-accent' : 'btn-ghost'}`);
-      setPressed(btn, active);
-    }
-
-    if (this.tweakRefs.motionBtn) {
-      setTextIfChanged(
-        this.tweakRefs.motionBtn,
-        view.reducedMotion ? t.state_on : t.state_off
-      );
-      setClassIfChanged(
-        this.tweakRefs.motionBtn,
-        `btn btn-xs ${view.reducedMotion ? 'btn-accent' : 'btn-ghost'}`
-      );
-      setPressed(this.tweakRefs.motionBtn, view.reducedMotion);
-    }
   }
 }

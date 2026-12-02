@@ -1,165 +1,115 @@
 {
+  "recycle_scrap": {
+    "id": "recycle_scrap",
+    "building": "smelter",
+    "hand_craftable": true,
+    "inputs": [{ "item": "scrap", "count": 2 }],
+    "outputs": [{ "item": "iron_plate", "count": 1 }],
+    "duration": 1.4
+  },
   "smelt_iron": {
     "id": "smelt_iron",
     "building": "smelter",
-    "inputs": [
-      { "item": "iron_ore", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "iron_ingot", "count": 1 }
-    ],
-    "duration": 1.5
-  },
-  "smelt_copper": {
-    "id": "smelt_copper",
-    "building": "smelter",
-    "inputs": [
-      { "item": "copper_ore", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "copper_ingot", "count": 1 }
-    ],
-    "duration": 1.5
-  },
-  "kiln_concrete": {
-    "id": "kiln_concrete",
-    "building": "smelter",
-    "inputs": [
-      { "item": "stone", "count": 2 }
-    ],
-    "outputs": [
-      { "item": "concrete", "count": 1 }
-    ],
-    "duration": 2.0
-  },
-  "smelt_glass": {
-    "id": "smelt_glass",
-    "building": "smelter",
-    "inputs": [
-      { "item": "quartz", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "glass_crystal", "count": 1 }
-    ],
-    "duration": 2.0
-  },
-  "press_plate": {
-    "id": "press_plate",
-    "building": "constructor",
-    "inputs": [
-      { "item": "iron_ingot", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "iron_plate", "count": 1 }
-    ],
-    "duration": 1.0
-  },
-  "cut_gear": {
-    "id": "cut_gear",
-    "building": "constructor",
-    "inputs": [
-      { "item": "iron_ingot", "count": 2 }
-    ],
-    "outputs": [
-      { "item": "iron_gear", "count": 1 }
-    ],
-    "duration": 1.5
-  },
-  "draw_wire": {
-    "id": "draw_wire",
-    "building": "constructor",
-    "inputs": [
-      { "item": "copper_ingot", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "copper_wire", "count": 2 }
-    ],
-    "duration": 1.0
+    "hand_craftable": true,
+    "inputs": [{ "item": "iron_ore", "count": 1 }],
+    "outputs": [{ "item": "iron_plate", "count": 1 }],
+    "duration": 1.2
   },
   "forge_steel": {
     "id": "forge_steel",
-    "building": "foundry",
+    "building": "smelter",
+    "required_tech": "tier_2_fortification",
     "inputs": [
-      { "item": "iron_ingot", "count": 2 },
+      { "item": "iron_plate", "count": 2 },
       { "item": "coal", "count": 1 }
     ],
-    "outputs": [
-      { "item": "steel_beam", "count": 1 }
-    ],
-    "duration": 2.5
+    "outputs": [{ "item": "steel_plate", "count": 1 }],
+    "duration": 2.2
   },
-  "dope_silicon": {
-    "id": "dope_silicon",
-    "building": "foundry",
+  "refine_power_cell": {
+    "id": "refine_power_cell",
+    "building": "smelter",
     "inputs": [
-      { "item": "glass_crystal", "count": 1 },
+      { "item": "energy_crystal", "count": 2 },
+      { "item": "iron_plate", "count": 1 }
+    ],
+    "outputs": [{ "item": "power_cell", "count": 1 }],
+    "duration": 2.6
+  },
+  "craft_gear": {
+    "id": "craft_gear",
+    "building": "assembler",
+    "hand_craftable": true,
+    "inputs": [{ "item": "iron_plate", "count": 2 }],
+    "outputs": [{ "item": "iron_gear", "count": 1 }],
+    "duration": 1.2
+  },
+  "craft_wire": {
+    "id": "craft_wire",
+    "building": "assembler",
+    "hand_craftable": true,
+    "inputs": [
+      { "item": "scrap", "count": 1 },
+      { "item": "iron_plate", "count": 1 }
+    ],
+    "outputs": [{ "item": "scrap_wire", "count": 2 }],
+    "duration": 1.0
+  },
+  "craft_ammo": {
+    "id": "craft_ammo",
+    "building": "assembler",
+    "hand_craftable": true,
+    "inputs": [
+      { "item": "iron_plate", "count": 2 },
       { "item": "coal", "count": 1 }
     ],
-    "outputs": [
-      { "item": "silicon_wafer", "count": 1 }
+    "outputs": [{ "item": "ammo_round", "count": 4 }],
+    "duration": 1.8
+  },
+  "craft_repair_kit": {
+    "id": "craft_repair_kit",
+    "building": "assembler",
+    "hand_craftable": true,
+    "inputs": [
+      { "item": "iron_plate", "count": 2 },
+      { "item": "scrap_wire", "count": 2 }
     ],
+    "outputs": [{ "item": "repair_kit", "count": 1 }],
     "duration": 2.0
   },
-  "assemble_circuit": {
-    "id": "assemble_circuit",
+  "craft_circuit": {
+    "id": "craft_circuit",
     "building": "assembler",
     "inputs": [
       { "item": "iron_plate", "count": 1 },
-      { "item": "copper_wire", "count": 2 }
+      { "item": "scrap_wire", "count": 2 },
+      { "item": "energy_crystal", "count": 1 }
     ],
-    "outputs": [
-      { "item": "circuit", "count": 1 }
-    ],
-    "duration": 2.0
+    "outputs": [{ "item": "circuit", "count": 1 }],
+    "duration": 2.2
   },
-  "assemble_rotor": {
-    "id": "assemble_rotor",
+  "craft_piercing_ammo": {
+    "id": "craft_piercing_ammo",
     "building": "assembler",
+    "required_tech": "tier_2_fortification",
     "inputs": [
-      { "item": "iron_plate", "count": 2 },
-      { "item": "iron_gear", "count": 2 }
+      { "item": "steel_plate", "count": 1 },
+      { "item": "energy_crystal", "count": 1 },
+      { "item": "ammo_round", "count": 2 }
     ],
-    "outputs": [
-      { "item": "rotor", "count": 1 }
-    ],
-    "duration": 2.5
+    "outputs": [{ "item": "piercing_ammo", "count": 4 }],
+    "duration": 2.4
   },
-  "assemble_frame": {
-    "id": "assemble_frame",
+  "craft_defense_core": {
+    "id": "craft_defense_core",
     "building": "assembler",
+    "required_tech": "tier_3_suit_uplink",
     "inputs": [
-      { "item": "steel_beam", "count": 2 },
-      { "item": "rotor", "count": 1 }
-    ],
-    "outputs": [
-      { "item": "modular_frame", "count": 1 }
-    ],
-    "duration": 3.5
-  },
-  "assemble_processor": {
-    "id": "assemble_processor",
-    "building": "assembler",
-    "required_tech": "tier_4_overclock",
-    "inputs": [
+      { "item": "steel_plate", "count": 2 },
       { "item": "circuit", "count": 2 },
-      { "item": "silicon_wafer", "count": 1 }
+      { "item": "power_cell", "count": 1 }
     ],
-    "outputs": [
-      { "item": "processor", "count": 1 }
-    ],
-    "duration": 3.5
-  },
-  "assemble_quantum": {
-    "id": "assemble_quantum",
-    "building": "assembler",
-    "required_tech": "tier_5_quantum",
-    "inputs": [
-      { "item": "modular_frame", "count": 1 },
-      { "item": "processor", "count": 2 }
-    ],
-    "outputs": [
-      { "item": "quantum_core", "count": 1 }
-    ],
-    "duration": 5.0
+    "outputs": [{ "item": "defense_core", "count": 1 }],
+    "duration": 3.6
   }
 }

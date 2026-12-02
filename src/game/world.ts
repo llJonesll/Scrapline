@@ -1,24 +1,25 @@
 /**
- * World generation, spatial queries, building placement/dismantling, and tunnel pairing.
- * Game rules: `design/gdd/factory-systems.md`.
- * Architecture: `docs/architecture/architecture.md` (zero DOM dependencies).
- * Threading contract: single-threaded deterministic execution; cached entity lists use a
- * WeakMap keyed by `WorldState` and assume mutations happen via world helpers.
+ * World generation (96x96 explorative grid), spatial queries, progressive player/core inventory
+ * (`suit_logistics_uplink`), building placement/dismantling, and tunnel pairing.
+ * Zero DOM dependencies.
  */
 import {
   BUILDINGS,
+  CORE_TRANSFER_RANGE,
   DEFAULT_CONFIG,
   DIR_DX,
   DIR_DY,
   HUB_ORIGIN,
   HUB_SIZE,
+  ITEMS,
   RECIPES,
   TECH_BY_ID,
   TECHS,
   TILE_COUNT,
-  VALID_ITEM_IDS,
   WORLD_SIZE,
+  isBeltType,
   isProcessorType,
+  resourceToItemId,
 } from '../core/data';
 import { createRng } from '../core/rng';
 import type {
@@ -28,41 +29,47 @@ import type {
   GameConfig,
   ItemId,
   ItemStack,
+  PlayerState,
   RecipeDef,
   ResourceType,
   TelemetryState,
+  WaveState,
   WorldState,
 } from '../core/types';
 
 export const TELEMETRY_BUCKETS = 60;
-export const GEOTHERMAL_SPEED_BONUS = 0.35;
 export const CLOCK_MIN = 0.5;
 export const CLOCK_MAX = 2.5;
 
-export const STARTER_STOCKPILE: Readonly<Partial<Record<ItemId, number>>> = {
-  iron_plate: 60,
-  copper_wire: 30,
-  iron_gear: 25,
-  concrete: 20,
+export const STARTER_PLAYER_INVENTORY: Readonly<Partial<Record<ItemId, number>>> = {
+  scrap: 16,
+  iron_plate: 32,
+  iron_gear: 10,
+  scrap_wire: 10,
   coal: 10,
+  ammo_round: 16,
+  repair_kit: 2,
 };
 
-// Weighted outer vein table (~41% iron_ore, ~18% copper_ore, ~18% coal, ~14% quartz, ~9% stone)
-// Ordered with iron_ore last so early stone/quartz patches never overwrite iron deposits.
-const OUTER_VEIN_WEIGHTS: readonly ResourceType[] = [
-  'stone',
-  'stone',
-  'quartz',
-  'quartz',
-  'quartz',
+export const STARTER_CORE_STOCKPILE: Readonly<Partial<Record<ItemId, number>>> = {
+  iron_plate: 20,
+  iron_gear: 6,
+  scrap_wire: 6,
+  ammo_round: 20,
+  coal: 8,
+};
+
+const OUTER_PATCH_WEIGHTS: readonly ResourceType[] = [
+  'energy_crystal',
+  'energy_crystal',
+  'energy_crystal',
+  'energy_crystal',
   'coal',
   'coal',
   'coal',
   'coal',
-  'copper_ore',
-  'copper_ore',
-  'copper_ore',
-  'copper_ore',
+  'coal',
+  'coal',
   'iron_ore',
   'iron_ore',
   'iron_ore',
@@ -71,7 +78,16 @@ const OUTER_VEIN_WEIGHTS: readonly ResourceType[] = [
   'iron_ore',
   'iron_ore',
   'iron_ore',
-  'iron_ore',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
+  'scrap_pile',
 ];
 
 export interface WorldBuildingLists {
@@ -79,6 +95,7 @@ export interface WorldBuildingLists {
   readonly inserters: readonly BuildingEntity[];
   readonly powerNodes: readonly BuildingEntity[];
   readonly accumulators: readonly BuildingEntity[];
+  readonly turrets: readonly BuildingEntity[];
 }
 
 interface WorldBuildingCache {
@@ -86,6 +103,7 @@ interface WorldBuildingCache {
   inserters: BuildingEntity[];
   powerNodes: BuildingEntity[];
   accumulators: BuildingEntity[];
+  turrets: BuildingEntity[];
   dirty: boolean;
   lastNextId: number;
   lastBuildingsRef: Record<number, BuildingEntity>;
@@ -93,9 +111,6 @@ interface WorldBuildingCache {
 
 const worldBuildingCaches = new WeakMap<WorldState, WorldBuildingCache>();
 
-/**
- * Marks the cached building lists for `world` dirty so the next simulation/power step rebuilds them.
- */
 export function markWorldBuildingsDirty(world: WorldState): void {
   const cache = worldBuildingCaches.get(world);
   if (cache) cache.dirty = true;
@@ -106,6 +121,7 @@ function rebuildBuildingCache(world: WorldState, cache: WorldBuildingCache): voi
   cache.inserters.length = 0;
   cache.powerNodes.length = 0;
   cache.accumulators.length = 0;
+  cache.turrets.length = 0;
 
   for (const key in world.buildings) {
     const b = world.buildings[key as unknown as number];
@@ -119,12 +135,13 @@ function rebuildBuildingCache(world: WorldState, cache: WorldBuildingCache): voi
     if (b.type === 'inserter') {
       cache.inserters.push(b);
     }
+    if (b.type === 'turret') {
+      cache.turrets.push(b);
+    }
     const def = BUILDINGS[b.type];
     if (
-      b.type === 'orbital_hub' ||
-      b.type === 'solar_panel' ||
-      b.type === 'geothermal_plant' ||
-      b.type === 'coal_generator' ||
+      b.type === 'outpost_core' ||
+      b.type === 'generator' ||
       b.type === 'accumulator' ||
       (def && def.power_mw > 0)
     ) {
@@ -140,9 +157,6 @@ function rebuildBuildingCache(world: WorldState, cache: WorldBuildingCache): voi
   cache.lastBuildingsRef = world.buildings;
 }
 
-/**
- * Returns deterministic `id`-sorted cached building arrays for zero-allocation hot-path scans.
- */
 export function getWorldBuildingLists(world: WorldState): WorldBuildingLists {
   let cache = worldBuildingCaches.get(world);
   if (!cache) {
@@ -151,6 +165,7 @@ export function getWorldBuildingLists(world: WorldState): WorldBuildingLists {
       inserters: [],
       powerNodes: [],
       accumulators: [],
+      turrets: [],
       dirty: true,
       lastNextId: -1,
       lastBuildingsRef: world.buildings,
@@ -180,6 +195,41 @@ export function createTelemetryState(): TelemetryState {
   };
 }
 
+export function createInitialPlayerState(): PlayerState {
+  return {
+    x: HUB_ORIGIN + HUB_SIZE * 0.5,
+    y: HUB_ORIGIN + HUB_SIZE + 1.5,
+    vx: 0,
+    vy: 0,
+    facingAngle: -Math.PI * 0.5,
+    hp: 100,
+    maxHp: 100,
+    suitEnergy: 100,
+    maxSuitEnergy: 100,
+    inventory: { ...STARTER_PLAYER_INVENTORY },
+    moveTarget: null,
+    pendingAction: null,
+    attackCooldown: 0,
+    mineCooldown: 0,
+    hurtTimer: 0,
+    respawnTimer: 0,
+  };
+}
+
+export function createInitialWaveState(seed: number): WaveState {
+  return {
+    nightNumber: 0,
+    isNight: false,
+    duskWarningIssued: false,
+    waveActive: false,
+    spawnsRemaining: 0,
+    spawnTimer: 0,
+    spawnEdge: 1,
+    totalKilled: 0,
+    rngState: (seed ^ 0x6d2b79f5) >>> 0 || 1,
+  };
+}
+
 export function createBuildingEntity(
   id: number,
   type: BuildingId,
@@ -187,12 +237,15 @@ export function createBuildingEntity(
   y: number,
   dir: Direction
 ): BuildingEntity {
+  const maxHp = BUILDINGS[type]?.max_hp ?? 100;
   return {
     id,
     type,
     x,
     y,
     dir,
+    hp: maxHp,
+    maxHp,
     slots: [],
     tunnelQueue: [],
     splitterIndex: 0,
@@ -209,9 +262,11 @@ export function createBuildingEntity(
     inventory: {},
     energyMj: 0,
     fuelTimer: 0,
+    attackCooldown: 0,
+    aimAngle: 0,
+    muzzleTimer: 0,
     status: 'idle',
     activePowerMw: 0,
-    geoBonus: 0,
   };
 }
 
@@ -238,18 +293,12 @@ export function getBuildingAt(world: WorldState, x: number, y: number): Building
   return id > 0 ? world.buildings[id] ?? null : null;
 }
 
-export function hasAdjacentGeothermalVent(world: WorldState, x: number, y: number): boolean {
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      if (dx === 0 && dy === 0) continue;
-      const nx = x + dx;
-      const ny = y + dy;
-      if (inBounds(nx, ny) && world.resources[tileIndex(nx, ny)] === 'geothermal_vent') {
-        return true;
-      }
-    }
-  }
-  return false;
+export function isTileWalkableForPlayer(world: WorldState, tx: number, ty: number): boolean {
+  if (!inBounds(tx, ty)) return false;
+  const b = getBuildingAt(world, tx, ty);
+  if (!b) return true;
+  // Conveyors and underground tunnel hoods allow the Survivor to walk across factory lines
+  return isBeltType(b.type) || b.type === 'tunnel';
 }
 
 function paintPatch(
@@ -261,29 +310,26 @@ function paintPatch(
   rng: () => number
 ): void {
   const r2 = radius * radius;
+  const coreCenter = HUB_ORIGIN + 1;
   for (let dy = -radius - 1; dy <= radius + 1; dy++) {
     for (let dx = -radius - 1; dx <= radius + 1; dx++) {
       const x = cx + dx;
       const y = cy + dy;
       if (!inBounds(x, y)) continue;
-      // Keep central 9x9 plaza around Orbital Hub clean for starting belts
-      if (Math.abs(x - (HUB_ORIGIN + 1)) <= 4 && Math.abs(y - (HUB_ORIGIN + 1)) <= 4) {
+      // Keep central 11x11 plaza around Outpost Core clear for starter logistics & turrets
+      if (Math.abs(x - coreCenter) <= 5 && Math.abs(y - coreCenter) <= 5) {
         continue;
       }
-      const idx = tileIndex(x, y);
-      // Protect geothermal vents from being overwritten by mineral patches
-      if (resources[idx] === 'geothermal_vent') continue;
       const distSq = dx * dx + dy * dy;
-      if (distSq <= r2 * (0.7 + rng() * 0.45)) {
-        resources[idx] = type;
+      if (distSq <= r2 * (0.72 + rng() * 0.45)) {
+        resources[tileIndex(x, y)] = type;
       }
     }
   }
 }
 
 /**
- * Generates a fresh deterministic 64x64 exoplanet world from `seed`.
- * @example const world = createWorld(42026);
+ * Generates a fresh deterministic 96x96 post-industrial sector from `seed`.
  */
 export function createWorld(seed = 42026): WorldState {
   const rng = createRng(seed);
@@ -292,67 +338,57 @@ export function createWorld(seed = 42026): WorldState {
 
   const hubCenter = HUB_ORIGIN + 1;
 
-  // Guaranteed starter veins around Hub at friendly building distance
-  const starterAngles: Array<{ type: ResourceType; angle: number; dist: number; r: number }> = [
-    { type: 'iron_ore', angle: Math.PI * 0.95, dist: 10, r: 3 },
-    { type: 'copper_ore', angle: Math.PI * 0.12, dist: 10, r: 3 },
-    { type: 'coal', angle: Math.PI * 1.48, dist: 11, r: 2.6 },
-    { type: 'stone', angle: Math.PI * 0.55, dist: 10, r: 2.5 },
+  // Guaranteed starter patches near Outpost Core for fast manual-to-automated onboarding
+  const starterPatches: Array<{ type: ResourceType; angle: number; dist: number; r: number }> = [
+    { type: 'scrap_pile', angle: Math.PI * 0.85, dist: 9, r: 3.4 },
+    { type: 'scrap_pile', angle: Math.PI * 0.2, dist: 10, r: 2.8 },
+    { type: 'iron_ore', angle: Math.PI * 1.18, dist: 10.5, r: 3.2 },
+    { type: 'coal', angle: Math.PI * 1.62, dist: 11, r: 3.0 },
+    { type: 'energy_crystal', angle: Math.PI * 0.52, dist: 14, r: 2.6 },
   ];
 
-  for (const s of starterAngles) {
-    const jitter = (rng() - 0.5) * 0.35;
+  for (const s of starterPatches) {
+    const jitter = (rng() - 0.5) * 0.28;
     const cx = Math.round(hubCenter + Math.cos(s.angle + jitter) * s.dist);
     const cy = Math.round(hubCenter + Math.sin(s.angle + jitter) * s.dist);
     paintPatch(resources, cx, cy, Math.ceil(s.r), s.type, rng);
   }
 
-  // Mid-ring quartz and starter geothermal vents
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2 + rng() * 0.6;
-    const qx = Math.round(hubCenter + Math.cos(a) * (17 + rng() * 4));
-    const qy = Math.round(hubCenter + Math.sin(a) * (17 + rng() * 4));
-    paintPatch(resources, qx, qy, 2, 'quartz', rng);
+  // Mid-ring energy crystal & rich iron/coal deposits
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + rng() * 0.5;
+    const dist = 20 + rng() * 6;
+    const cx = Math.round(hubCenter + Math.cos(a) * dist);
+    const cy = Math.round(hubCenter + Math.sin(a) * dist);
+    const rType: ResourceType = i % 2 === 0 ? 'energy_crystal' : 'iron_ore';
+    paintPatch(resources, cx, cy, 3, rType, rng);
   }
 
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + 0.4 + rng() * 0.4;
-    const vx = Math.round(hubCenter + Math.cos(a) * (14 + rng() * 6));
-    const vy = Math.round(hubCenter + Math.sin(a) * (14 + rng() * 6));
-    if (inBounds(vx, vy) && Math.abs(vx - hubCenter) > 5) {
-      resources[tileIndex(vx, vy)] = 'geothermal_vent';
-    }
+  // Outer explorative sector patches
+  for (let i = 0; i < OUTER_PATCH_WEIGHTS.length; i++) {
+    const type = OUTER_PATCH_WEIGHTS[i];
+    const cx = Math.floor(5 + rng() * (WORLD_SIZE - 10));
+    const cy = Math.floor(5 + rng() * (WORLD_SIZE - 10));
+    if (Math.hypot(cx - hubCenter, cy - hubCenter) < 16) continue;
+    paintPatch(resources, cx, cy, 2 + Math.floor(rng() * 3), type, rng);
   }
 
-  // Outer resource veins weighted toward iron_ore demand
-  for (let i = 0; i < OUTER_VEIN_WEIGHTS.length; i++) {
-    const type = OUTER_VEIN_WEIGHTS[i];
-    const cx = Math.floor(4 + rng() * (WORLD_SIZE - 8));
-    const cy = Math.floor(4 + rng() * (WORLD_SIZE - 8));
-    if (Math.hypot(cx - hubCenter, cy - hubCenter) < 13) continue;
-    paintPatch(resources, cx, cy, 2 + Math.floor(rng() * 2), type, rng);
-  }
-
-  for (let i = 0; i < 6; i++) {
-    const vx = Math.floor(3 + rng() * (WORLD_SIZE - 6));
-    const vy = Math.floor(3 + rng() * (WORLD_SIZE - 6));
-    if (Math.hypot(vx - hubCenter, vy - hubCenter) > 15) {
-      resources[tileIndex(vx, vy)] = 'geothermal_vent';
-    }
-  }
-
-  const hubGenMw = BUILDINGS.orbital_hub.generates_mw;
+  const coreGenMw = BUILDINGS.outpost_core.generates_mw;
   const world: WorldState = {
-    version: 1,
+    version: 2,
     seed,
     size: WORLD_SIZE,
     tick: 0,
-    dayTime: 0.15,
+    dayTime: 0.08,
     nextEntityId: 2,
     resources,
     grid,
     buildings: {},
-    stockpile: { ...STARTER_STOCKPILE },
+    stockpile: { ...STARTER_CORE_STOCKPILE },
+    player: createInitialPlayerState(),
+    enemies: [],
+    projectiles: [],
+    wave: createInitialWaveState(seed),
     unlockedTechs: [],
     activeTechId: TECHS[0].id,
     techProgress: {},
@@ -361,23 +397,24 @@ export function createWorld(seed = 42026): WorldState {
     orbitalLaunches: 0,
     victoryAchieved: false,
     victoryDismissed: false,
+    gameOver: false,
     power: {
-      generatedMw: hubGenMw,
+      generatedMw: coreGenMw,
       demandedMw: 0,
       storedMj: 0,
       capacityMj: 0,
-      netMw: hubGenMw,
+      netMw: coreGenMw,
       satisfaction: 1,
-      solarFactor: 0.62,
+      solarFactor: 1,
     },
     telemetry: createTelemetryState(),
     manualMineCount: 0,
     rocketTimer: 0,
   };
 
-  // Place indestructible 3x3 Orbital Tether Hub at center
-  const hub = createBuildingEntity(1, 'orbital_hub', HUB_ORIGIN, HUB_ORIGIN, 0);
-  world.buildings[1] = hub;
+  // Place 3x3 Outpost Core at center
+  const core = createBuildingEntity(1, 'outpost_core', HUB_ORIGIN, HUB_ORIGIN, 0);
+  world.buildings[1] = core;
   for (let dy = 0; dy < HUB_SIZE; dy++) {
     for (let dx = 0; dx < HUB_SIZE; dx++) {
       world.grid[tileIndex(HUB_ORIGIN + dx, HUB_ORIGIN + dy)] = 1;
@@ -406,8 +443,19 @@ export function isFeatureUnlocked(world: WorldState, feature: string): boolean {
 }
 
 /**
- * Checks whether a recipe is permitted by unlocked technologies or sandbox `free_build`.
+ * Returns true once the player researches `tier_3_suit_uplink` (`suit_logistics_uplink`),
+ * merging the Survivor's personal inventory with the Outpost Core stockpile!
  */
+export function isSuitUplinkUnlocked(world: WorldState): boolean {
+  return isFeatureUnlocked(world, 'suit_logistics_uplink');
+}
+
+export function isPlayerNearCore(world: WorldState, maxDist = CORE_TRANSFER_RANGE): boolean {
+  const coreCx = HUB_ORIGIN + HUB_SIZE * 0.5;
+  const coreCy = HUB_ORIGIN + HUB_SIZE * 0.5;
+  return Math.hypot(world.player.x - coreCx, world.player.y - coreCy) <= maxDist;
+}
+
 export function isRecipeUnlocked(
   world: WorldState,
   recipe: RecipeDef,
@@ -418,26 +466,205 @@ export function isRecipeUnlocked(
   return world.unlockedTechs.includes(recipe.required_tech);
 }
 
+/**
+ * Returns item count available to the player for building & hand-crafting:
+ * - Separate `player.inventory` early on.
+ * - Combined `player.inventory + world.stockpile` once `suit_logistics_uplink` is unlocked!
+ */
+export function getAvailableBuildItemCount(world: WorldState, item: ItemId): number {
+  const personal = world.player.inventory[item] ?? 0;
+  if (isSuitUplinkUnlocked(world)) {
+    return personal + (world.stockpile[item] ?? 0);
+  }
+  return personal;
+}
+
 export function hasResources(world: WorldState, cost: ItemStack[]): boolean {
   for (let i = 0; i < cost.length; i++) {
     const stack = cost[i];
-    if ((world.stockpile[stack.item] ?? 0) < stack.count) return false;
+    if (getAvailableBuildItemCount(world, stack.item) < stack.count) return false;
   }
   return true;
 }
 
 export function consumeResources(world: WorldState, cost: ItemStack[]): void {
+  const uplink = isSuitUplinkUnlocked(world);
   for (let i = 0; i < cost.length; i++) {
     const stack = cost[i];
-    world.stockpile[stack.item] = Math.max(0, (world.stockpile[stack.item] ?? 0) - stack.count);
+    const inBag = world.player.inventory[stack.item] ?? 0;
+    const fromBag = Math.min(inBag, stack.count);
+    if (fromBag > 0) {
+      world.player.inventory[stack.item] = inBag - fromBag;
+    }
+    const rem = stack.count - fromBag;
+    if (rem > 0 && uplink) {
+      world.stockpile[stack.item] = Math.max(0, (world.stockpile[stack.item] ?? 0) - rem);
+    }
   }
 }
 
-export function addResources(world: WorldState, cost: ItemStack[]): void {
+export function addResources(world: WorldState, stacks: ItemStack[]): void {
+  const uplink = isSuitUplinkUnlocked(world);
+  const target = uplink ? world.stockpile : world.player.inventory;
+  for (let i = 0; i < stacks.length; i++) {
+    const stack = stacks[i];
+    target[stack.item] = (target[stack.item] ?? 0) + stack.count;
+  }
+}
+
+/**
+ * Checks Combined Core Stockpile + Player Bag when unlocking Techs or loading Core Milestones.
+ */
+export function hasCombinedCoreResources(world: WorldState, cost: ItemStack[]): boolean {
+  const allowPlayer = isSuitUplinkUnlocked(world) || isPlayerNearCore(world, CORE_TRANSFER_RANGE + 2);
   for (let i = 0; i < cost.length; i++) {
     const stack = cost[i];
-    world.stockpile[stack.item] = (world.stockpile[stack.item] ?? 0) + stack.count;
+    const total =
+      (world.stockpile[stack.item] ?? 0) +
+      (allowPlayer ? (world.player.inventory[stack.item] ?? 0) : 0);
+    if (total < stack.count) return false;
   }
+  return true;
+}
+
+export function consumeCombinedCoreResources(world: WorldState, cost: ItemStack[]): void {
+  for (let i = 0; i < cost.length; i++) {
+    const stack = cost[i];
+    const inCore = world.stockpile[stack.item] ?? 0;
+    const fromCore = Math.min(inCore, stack.count);
+    if (fromCore > 0) {
+      world.stockpile[stack.item] = inCore - fromCore;
+    }
+    const rem = stack.count - fromCore;
+    if (rem > 0) {
+      world.player.inventory[stack.item] = Math.max(
+        0,
+        (world.player.inventory[stack.item] ?? 0) - rem
+      );
+    }
+  }
+}
+
+/**
+ * Transfers all stored items from Outpost Core `stockpile` into the Survivor's personal inventory
+ * (up to `maxPerItem`) when standing near the Core, bridging separate early-game inventories cleanly.
+ */
+export function collectFromCoreToPlayer(world: WorldState, maxPerItem = 100): number {
+  if (!isSuitUplinkUnlocked(world) && !isPlayerNearCore(world, CORE_TRANSFER_RANGE + 1.5)) {
+    return 0;
+  }
+  let moved = 0;
+  for (const k in world.stockpile) {
+    const item = k as ItemId;
+    const avail = world.stockpile[item] ?? 0;
+    if (avail <= 0) continue;
+    const cur = world.player.inventory[item] ?? 0;
+    const room = Math.max(0, maxPerItem - cur);
+    const take = Math.min(avail, room);
+    if (take > 0) {
+      world.stockpile[item] = avail - take;
+      world.player.inventory[item] = cur + take;
+      moved += take;
+    }
+  }
+  return moved;
+}
+
+/**
+ * Deposits excess raw ores/scrap or milestone items from the Survivor's bag into the Outpost Core.
+ */
+export function depositPlayerToCore(world: WorldState): number {
+  if (!isSuitUplinkUnlocked(world) && !isPlayerNearCore(world, CORE_TRANSFER_RANGE + 1.5)) {
+    return 0;
+  }
+  let moved = 0;
+  for (const k in world.player.inventory) {
+    const item = k as ItemId;
+    const count = world.player.inventory[item] ?? 0;
+    if (count <= 0) continue;
+    // Keep a handy working reserve of plates/ammo/repair kits in bag
+    const keep =
+      item === 'iron_plate'
+        ? 20
+        : item === 'ammo_round' || item === 'piercing_ammo'
+          ? 12
+          : item === 'repair_kit'
+            ? 2
+            : 0;
+    const send = Math.max(0, count - keep);
+    if (send > 0) {
+      world.player.inventory[item] = count - send;
+      world.stockpile[item] = (world.stockpile[item] ?? 0) + send;
+      moved += send;
+    }
+  }
+  return moved;
+}
+
+/**
+ * Withdraws items from a `storage` buffer building into the Survivor's bag when nearby.
+ */
+export function withdrawFromStorageBuilding(world: WorldState, entityId: number): number {
+  const b = world.buildings[entityId];
+  if (!b || b.type !== 'storage') return 0;
+  const dist = Math.hypot(world.player.x - (b.x + 0.5), world.player.y - (b.y + 0.5));
+  if (!isSuitUplinkUnlocked(world) && dist > CORE_TRANSFER_RANGE + 2) return 0;
+
+  let moved = 0;
+  for (const k in b.inventory) {
+    const item = k as ItemId;
+    const count = b.inventory[item] ?? 0;
+    if (count <= 0) continue;
+    b.inventory[item] = 0;
+    world.player.inventory[item] = (world.player.inventory[item] ?? 0) + count;
+    moved += count;
+  }
+  return moved;
+}
+
+/**
+ * Manually feeds fuel or ammo from the Survivor's inventory into a Generator or Turret.
+ */
+export function loadBuildingFromPlayer(world: WorldState, entityId: number): number {
+  const b = world.buildings[entityId];
+  if (!b) return 0;
+  const dist = Math.hypot(world.player.x - (b.x + 0.5), world.player.y - (b.y + 0.5));
+  if (!isSuitUplinkUnlocked(world) && dist > CORE_TRANSFER_RANGE + 2.5) return 0;
+
+  let loaded = 0;
+  if (b.type === 'turret') {
+    const cap = BUILDINGS.turret.capacity ?? 40;
+    const cur = (b.inputBuffer.ammo_round ?? 0) + (b.inputBuffer.piercing_ammo ?? 0);
+    let room = Math.max(0, cap - cur);
+    for (const ammo of ['piercing_ammo', 'ammo_round'] as const) {
+      if (room <= 0) break;
+      const avail = getAvailableBuildItemCount(world, ammo);
+      const take = Math.min(room, avail, 20);
+      if (take > 0) {
+        consumeResources(world, [{ item: ammo, count: take }]);
+        b.inputBuffer[ammo] = (b.inputBuffer[ammo] ?? 0) + take;
+        room -= take;
+        loaded += take;
+      }
+    }
+    return loaded;
+  }
+
+  if (b.type === 'generator') {
+    for (const fuel of ['power_cell', 'coal', 'scrap'] as const) {
+      const avail = getAvailableBuildItemCount(world, fuel);
+      const cur = b.inputBuffer[fuel] ?? 0;
+      const take = Math.min(avail, Math.max(0, 15 - cur), 10);
+      if (take > 0) {
+        consumeResources(world, [{ item: fuel, count: take }]);
+        b.inputBuffer[fuel] = cur + take;
+        loaded += take;
+        break;
+      }
+    }
+  }
+
+  return loaded;
 }
 
 export function canPlaceBuilding(
@@ -447,7 +674,7 @@ export function canPlaceBuilding(
   y: number,
   config: GameConfig = DEFAULT_CONFIG
 ): { ok: boolean; reason?: string } {
-  if (type === 'orbital_hub') return { ok: false, reason: 'hub_unique' };
+  if (type === 'outpost_core') return { ok: false, reason: 'hub_unique' };
   const def = BUILDINGS[type];
   if (!def) return { ok: false, reason: 'unknown_building' };
   if (!inBounds(x, y)) return { ok: false, reason: 'out_of_bounds' };
@@ -460,12 +687,8 @@ export function canPlaceBuilding(
 
   const res = world.resources[tileIndex(x, y)];
   if (def.requires_resource === 'ore') {
-    if (res === 'none' || res === 'geothermal_vent') {
+    if (res === 'none') {
       return { ok: false, reason: 'needs_ore' };
-    }
-  } else if (def.requires_resource === 'geothermal_vent') {
-    if (res !== 'geothermal_vent') {
-      return { ok: false, reason: 'needs_vent' };
     }
   }
 
@@ -482,7 +705,6 @@ function pairUndergroundTunnel(world: WorldState, tunnel: BuildingEntity): void 
   const bdx = DIR_DX[backDir];
   const bdy = DIR_DY[backDir];
 
-  // Search backward for an unpaired upstream entrance (tunnel becomes exit)
   for (let dist = 1; dist <= maxSpan; dist++) {
     const tx = tunnel.x + bdx * dist;
     const ty = tunnel.y + bdy * dist;
@@ -502,7 +724,6 @@ function pairUndergroundTunnel(world: WorldState, tunnel: BuildingEntity): void 
     }
   }
 
-  // Search forward along tunnel.dir for an unpaired downstream exit placed earlier
   const fdx = DIR_DX[tunnel.dir];
   const fdy = DIR_DY[tunnel.dir];
   for (let dist = 1; dist <= maxSpan; dist++) {
@@ -515,14 +736,13 @@ function pairUndergroundTunnel(world: WorldState, tunnel: BuildingEntity): void 
       tunnel.pairedId = other.id;
       other.tunnelMode = 'exit';
       other.pairedId = tunnel.id;
-      // Preserve any buffered items if the downstream tile previously defaulted to entrance
       if (other.tunnelQueue.length > 0) {
         for (let i = 0; i < other.tunnelQueue.length; i++) {
           const entry = other.tunnelQueue[i];
           if (tunnel.tunnelQueue.length < 10) {
             tunnel.tunnelQueue.push(entry);
           } else {
-            world.stockpile[entry.item] = (world.stockpile[entry.item] ?? 0) + 1;
+            world.player.inventory[entry.item] = (world.player.inventory[entry.item] ?? 0) + 1;
           }
         }
         other.tunnelQueue.length = 0;
@@ -535,10 +755,6 @@ function pairUndergroundTunnel(world: WorldState, tunnel: BuildingEntity): void 
   tunnel.pairedId = undefined;
 }
 
-/**
- * Places a building at `(x, y)` facing `dir`, validating tech/resource constraints.
- * @example const res = placeBuilding(world, 'belt_mk1', 28, 31, 1, config);
- */
 export function placeBuilding(
   world: WorldState,
   type: BuildingId,
@@ -559,7 +775,6 @@ export function placeBuilding(
 
   const id = world.nextEntityId++;
   const entity = createBuildingEntity(id, type, x, y, dir);
-  entity.geoBonus = hasAdjacentGeothermalVent(world, x, y) ? GEOTHERMAL_SPEED_BONUS : 0;
 
   if (options?.recipeId && isProcessorType(type)) {
     if (options.recipeId === 'auto') {
@@ -580,6 +795,15 @@ export function placeBuilding(
   world.grid[tileIndex(x, y)] = id;
   markWorldBuildingsDirty(world);
 
+  // Nudge player softly out of solid newly built tile if overlapping
+  if (!isBeltType(type) && type !== 'tunnel') {
+    const px = Math.floor(world.player.x);
+    const py = Math.floor(world.player.y);
+    if (px === x && py === y) {
+      world.player.y = Math.min(WORLD_SIZE - 1.2, y + 1.35);
+    }
+  }
+
   if (type === 'tunnel') {
     pairUndergroundTunnel(world, entity);
   }
@@ -588,18 +812,16 @@ export function placeBuilding(
 }
 
 function refundItemMap(world: WorldState, map: Partial<Record<ItemId, number>>): void {
+  const dest = isSuitUplinkUnlocked(world) ? world.stockpile : world.player.inventory;
   for (const k in map) {
     const count = map[k as ItemId];
     if (count && count > 0) {
       const item = k as ItemId;
-      world.stockpile[item] = (world.stockpile[item] ?? 0) + count;
+      dest[item] = (dest[item] ?? 0) + count;
     }
   }
 }
 
-/**
- * Removes the building at `(x, y)` and optionally refunds construction costs and buffered items.
- */
 export function removeBuilding(
   world: WorldState,
   x: number,
@@ -617,24 +839,26 @@ export function removeBuilding(
     }
   }
 
+  const dest = isSuitUplinkUnlocked(world) ? world.stockpile : world.player.inventory;
+
   if (refund) {
     addResources(world, BUILDINGS[b.type].cost);
     refundItemMap(world, b.inventory);
     refundItemMap(world, b.inputBuffer);
     for (let i = 0; i < b.slots.length; i++) {
       const item = b.slots[i].item;
-      world.stockpile[item] = (world.stockpile[item] ?? 0) + 1;
+      dest[item] = (dest[item] ?? 0) + 1;
     }
     for (let i = 0; i < b.tunnelQueue.length; i++) {
       const item = b.tunnelQueue[i].item;
-      world.stockpile[item] = (world.stockpile[item] ?? 0) + 1;
+      dest[item] = (dest[item] ?? 0) + 1;
     }
     if (b.inserterItem !== null) {
-      world.stockpile[b.inserterItem] = (world.stockpile[b.inserterItem] ?? 0) + 1;
+      dest[b.inserterItem] = (dest[b.inserterItem] ?? 0) + 1;
     }
     if (b.outputBuffer && b.outputBuffer.count > 0) {
       const outItem = b.outputBuffer.item;
-      world.stockpile[outItem] = (world.stockpile[outItem] ?? 0) + b.outputBuffer.count;
+      dest[outItem] = (dest[outItem] ?? 0) + b.outputBuffer.count;
     }
   }
 
@@ -646,7 +870,7 @@ export function removeBuilding(
 
 export function rotateBuilding(world: WorldState, x: number, y: number, dir?: Direction): boolean {
   const b = getBuildingAt(world, x, y);
-  if (!b || b.type === 'orbital_hub') return false;
+  if (!b || b.type === 'outpost_core') return false;
   b.dir = dir !== undefined ? dir : (((b.dir + 1) & 3) as Direction);
   if (b.type === 'tunnel') {
     if (b.pairedId) {
@@ -676,7 +900,6 @@ export function setMachineRecipe(
   b.recipeId = recipeId;
   b.lockedRecipeId = null;
   b.craftProgress = 0;
-  // Refund uncommitted input buffers back to stockpile to prevent item loss on recipe swap
   refundItemMap(world, b.inputBuffer);
   for (const k in b.inputBuffer) {
     b.inputBuffer[k as ItemId] = 0;
@@ -698,13 +921,18 @@ export function setMachineClock(
   return true;
 }
 
+/**
+ * Manual resource extraction into the Survivor's bag (`player.inventory` or shared via Uplink).
+ */
 export function mineTileManual(world: WorldState, x: number, y: number): ItemId | null {
   if (!inBounds(x, y)) return null;
   const res = world.resources[tileIndex(x, y)];
-  if (res === 'none' || res === 'geothermal_vent') return null;
-  if (!VALID_ITEM_IDS.has(res)) return null;
-  const item = res as ItemId;
-  world.stockpile[item] = (world.stockpile[item] ?? 0) + 1;
+  const item = resourceToItemId(res);
+  if (!item || !ITEMS[item]) return null;
+
+  world.player.inventory[item] = (world.player.inventory[item] ?? 0) + 1;
+  world.player.suitEnergy = Math.max(0, world.player.suitEnergy - 1.5);
+  world.player.facingAngle = Math.atan2(y + 0.5 - world.player.y, x + 0.5 - world.player.x);
   world.manualMineCount += 1;
   return item;
 }

@@ -1,9 +1,11 @@
 /**
- * Trust-boundary validated JSON save serialization and local browser persistence.
- * Architecture: `docs/architecture/architecture.md` (zero DOM imports; strict input validation).
+ * Trust-boundary validated JSON save serialization and local browser persistence for Scrapline.
+ * Strictly validates 96x96 world, buildings, progressive player inventory, enemies, and waves.
+ * Zero DOM imports.
  */
 import {
   BUILDINGS,
+  ENEMIES,
   HUB_ORIGIN,
   ORBITAL_PHASES,
   RECIPES,
@@ -11,6 +13,7 @@ import {
   TICK_HZ,
   TILE_COUNT,
   VALID_BUILDING_IDS,
+  VALID_ENEMY_IDS,
   VALID_ITEM_IDS,
   VALID_RECIPE_IDS,
   WORLD_SIZE,
@@ -22,35 +25,40 @@ import type {
   BuildingId,
   BuildingStatus,
   Direction,
+  EnemyEntity,
+  EnemyId,
   ItemId,
   ItemStack,
+  PlayerState,
   PowerStats,
+  ProjectileEntity,
   ResourceType,
   TelemetryBucket,
   TunnelItem,
+  WaveState,
   WorldState,
 } from '../core/types';
 import {
   CLOCK_MAX,
   CLOCK_MIN,
   TELEMETRY_BUCKETS,
+  createInitialPlayerState,
+  createInitialWaveState,
   isHubTile,
   tileIndex,
 } from './world';
 
 // shortcut: single localStorage autosave slot (~4 MB browser quota), migrate to IndexedDB multi-slot if saves exceed 2 MB
-export const SAVE_KEY = 'scrapline_save_v1';
-export const SAVE_VERSION = 1;
+export const SAVE_KEY = 'scrapline_save_v2';
+export const SAVE_VERSION = 2;
 export const MAX_SAVE_PAYLOAD_BYTES = 4_000_000;
 
 const VALID_RESOURCES = new Set<ResourceType>([
   'none',
+  'scrap_pile',
   'iron_ore',
-  'copper_ore',
   'coal',
-  'stone',
-  'quartz',
-  'geothermal_vent',
+  'energy_crystal',
 ]);
 
 const VALID_STATUSES = new Set<BuildingStatus>([
@@ -112,11 +120,6 @@ export function serializeWorld(world: WorldState): string {
   return JSON.stringify(world);
 }
 
-/**
- * Strictly validates an untrusted JSON save string and constructs a clean `WorldState`.
- * Rejects root arrays, prototype-pollution keys, invalid items/resources, out-of-range
- * telemetry/phase indices, and 1:1 `grid` <-> `buildings` mismatches.
- */
 export function deserializeWorld(
   raw: string
 ): { ok: true; world: WorldState } | { ok: false; error: string } {
@@ -160,7 +163,7 @@ export function deserializeWorld(
   }
 
   const buildingEntries = Object.entries(w.buildings);
-  // shortcut: capped at 4096 buildings matching 64x64 grid, raise cap if sparse chunk worlds are added
+  // shortcut: capped at 9216 buildings matching 96x96 grid, raise cap if sparse chunk worlds are added
   if (buildingEntries.length > TILE_COUNT) {
     return { ok: false, error: 'too_many_buildings' };
   }
@@ -199,9 +202,9 @@ export function deserializeWorld(
       return { ok: false, error: 'invalid_clock' };
     }
 
-    if (bType === 'orbital_hub') {
+    if (bType === 'outpost_core') {
       if (id !== 1 || b.x !== HUB_ORIGIN || b.y !== HUB_ORIGIN || hasHub) {
-        return { ok: false, error: 'invalid_orbital_hub' };
+        return { ok: false, error: 'invalid_outpost_core' };
       }
       hasHub = true;
     } else {
@@ -215,7 +218,13 @@ export function deserializeWorld(
       tileBuildingId[tIdx] = id;
     }
 
-    // Validate slots
+    const defMaxHp = BUILDINGS[bType].max_hp;
+    const maxHp = b.maxHp === undefined ? defMaxHp : b.maxHp;
+    const hp = b.hp === undefined ? defMaxHp : b.hp;
+    if (!isValidNumber(maxHp, 1, 100_000) || !isValidNumber(hp, 0, maxHp)) {
+      return { ok: false, error: 'invalid_building_hp' };
+    }
+
     const slots: BeltSlot[] = [];
     if (b.slots !== undefined) {
       if (!Array.isArray(b.slots) || b.slots.length > 2) {
@@ -235,7 +244,6 @@ export function deserializeWorld(
       }
     }
 
-    // Validate tunnelQueue
     const tunnelQueue: TunnelItem[] = [];
     if (b.tunnelQueue !== undefined) {
       if (!Array.isArray(b.tunnelQueue) || b.tunnelQueue.length > 10) {
@@ -309,9 +317,14 @@ export function deserializeWorld(
 
     let lockedRecipeId: string | null = null;
     if (b.lockedRecipeId !== undefined && b.lockedRecipeId !== null) {
-      if (
-        typeof b.lockedRecipeId !== 'string' ||
-        !isSafeKey(b.lockedRecipeId) ||
+      if (typeof b.lockedRecipeId !== 'string' || !isSafeKey(b.lockedRecipeId)) {
+        return { ok: false, error: 'invalid_locked_recipe' };
+      }
+      if (bType === 'turret') {
+        if (b.lockedRecipeId !== 'standard' && b.lockedRecipeId !== 'piercing') {
+          return { ok: false, error: 'invalid_locked_recipe' };
+        }
+      } else if (
         !isProcessorType(bType) ||
         !VALID_RECIPE_IDS.has(b.lockedRecipeId) ||
         RECIPES[b.lockedRecipeId].building !== bType
@@ -348,12 +361,16 @@ export function deserializeWorld(
     const energyMj = b.energyMj === undefined ? 0 : b.energyMj;
     const fuelTimer = b.fuelTimer === undefined ? 0 : b.fuelTimer;
     const activePowerMw = b.activePowerMw === undefined ? 0 : b.activePowerMw;
-    const geoBonus = b.geoBonus === undefined ? 0 : b.geoBonus;
+    const attackCooldown = b.attackCooldown === undefined ? 0 : b.attackCooldown;
+    const aimAngle = b.aimAngle === undefined ? 0 : b.aimAngle;
+    const muzzleTimer = b.muzzleTimer === undefined ? 0 : b.muzzleTimer;
     if (
       !isValidNumber(energyMj, 0, 10_000) ||
       !isValidNumber(fuelTimer, 0, 1_000) ||
       !isValidNumber(activePowerMw, 0, 1e6) ||
-      !isValidNumber(geoBonus, 0, 10)
+      !isValidNumber(attackCooldown, 0, 60) ||
+      !isValidNumber(aimAngle, -Math.PI * 4, Math.PI * 4) ||
+      !isValidNumber(muzzleTimer, 0, 5)
     ) {
       return { ok: false, error: 'invalid_building_metrics' };
     }
@@ -369,6 +386,8 @@ export function deserializeWorld(
       x: b.x,
       y: b.y,
       dir: b.dir,
+      hp,
+      maxHp,
       slots,
       tunnelQueue,
       splitterIndex,
@@ -385,9 +404,11 @@ export function deserializeWorld(
       inventory,
       energyMj,
       fuelTimer,
+      attackCooldown,
+      aimAngle,
+      muzzleTimer,
       status: status as BuildingStatus,
       activePowerMw,
-      geoBonus,
     };
     if (tunnelMode !== undefined) entity.tunnelMode = tunnelMode;
     if (pairedId !== undefined) entity.pairedId = pairedId;
@@ -396,9 +417,8 @@ export function deserializeWorld(
     if (id > maxId) maxId = id;
   }
 
-  if (!hasHub) return { ok: false, error: 'missing_orbital_hub' };
+  if (!hasHub) return { ok: false, error: 'missing_outpost_core' };
 
-  // Verify tunnel pair references point to valid tunnel entities
   for (const key in validatedBuildings) {
     const entity = validatedBuildings[key as unknown as number];
     if (entity.pairedId !== undefined) {
@@ -435,6 +455,148 @@ export function deserializeWorld(
 
   const stockpile = sanitizeItemMap(w.stockpile);
   if (!stockpile) return { ok: false, error: 'invalid_stockpile' };
+
+  // Validate PlayerState
+  let player: PlayerState = createInitialPlayerState();
+  if (w.player !== undefined) {
+    if (!isPlainObject(w.player)) return { ok: false, error: 'invalid_player' };
+    const p = w.player;
+    if (
+      !isValidNumber(p.x, 0, WORLD_SIZE) ||
+      !isValidNumber(p.y, 0, WORLD_SIZE) ||
+      !isValidNumber(p.hp, 0, 1000) ||
+      !isValidNumber(p.maxHp, 1, 1000) ||
+      !isValidNumber(p.suitEnergy, 0, 1000) ||
+      !isValidNumber(p.maxSuitEnergy, 1, 1000)
+    ) {
+      return { ok: false, error: 'invalid_player' };
+    }
+    const bag = sanitizeItemMap(p.inventory, 1e7);
+    if (!bag) return { ok: false, error: 'invalid_player_inventory' };
+    player = {
+      x: p.x,
+      y: p.y,
+      vx: isValidNumber(p.vx, -50, 50) ? p.vx : 0,
+      vy: isValidNumber(p.vy, -50, 50) ? p.vy : 0,
+      facingAngle: isValidNumber(p.facingAngle, -Math.PI * 4, Math.PI * 4) ? p.facingAngle : 0,
+      hp: Math.min(p.hp, p.maxHp),
+      maxHp: p.maxHp,
+      suitEnergy: Math.min(p.suitEnergy, p.maxSuitEnergy),
+      maxSuitEnergy: p.maxSuitEnergy,
+      inventory: bag,
+      moveTarget: null,
+      pendingAction: null,
+      attackCooldown: isValidNumber(p.attackCooldown, 0, 10) ? p.attackCooldown : 0,
+      mineCooldown: isValidNumber(p.mineCooldown, 0, 10) ? p.mineCooldown : 0,
+      hurtTimer: isValidNumber(p.hurtTimer, 0, 10) ? p.hurtTimer : 0,
+      respawnTimer: isValidNumber(p.respawnTimer, 0, 60) ? p.respawnTimer : 0,
+    };
+  }
+
+  // Validate Enemies (cap 256)
+  const enemies: EnemyEntity[] = [];
+  if (w.enemies !== undefined) {
+    if (!Array.isArray(w.enemies) || w.enemies.length > 256) {
+      return { ok: false, error: 'invalid_enemies' };
+    }
+    for (const rawE of w.enemies) {
+      if (!isPlainObject(rawE)) return { ok: false, error: 'invalid_enemies' };
+      if (typeof rawE.type !== 'string' || !VALID_ENEMY_IDS.has(rawE.type)) {
+        return { ok: false, error: 'invalid_enemies' };
+      }
+      const eType = rawE.type as EnemyId;
+      const defHp = ENEMIES[eType].max_hp;
+      const eMaxHp = isValidNumber(rawE.maxHp, 1, 100_000) ? rawE.maxHp : defHp;
+      if (
+        !isValidNumber(rawE.id, 2, 1e9) ||
+        !Number.isInteger(rawE.id) ||
+        !isValidNumber(rawE.x, 0, WORLD_SIZE) ||
+        !isValidNumber(rawE.y, 0, WORLD_SIZE) ||
+        !isValidNumber(rawE.hp, 0.001, eMaxHp)
+      ) {
+        return { ok: false, error: 'invalid_enemies' };
+      }
+      if (rawE.id > maxId) maxId = rawE.id;
+      enemies.push({
+        id: rawE.id,
+        type: eType,
+        x: rawE.x,
+        y: rawE.y,
+        hp: rawE.hp,
+        maxHp: eMaxHp,
+        facingAngle: isValidNumber(rawE.facingAngle, -Math.PI * 4, Math.PI * 4) ? rawE.facingAngle : 0,
+        attackCooldown: isValidNumber(rawE.attackCooldown, 0, 30) ? rawE.attackCooldown : 0,
+        hitFlash: isValidNumber(rawE.hitFlash, 0, 2) ? rawE.hitFlash : 0,
+      });
+    }
+  }
+
+  // Validate Projectiles (cap 256)
+  const projectiles: ProjectileEntity[] = [];
+  if (w.projectiles !== undefined) {
+    if (!Array.isArray(w.projectiles) || w.projectiles.length > 256) {
+      return { ok: false, error: 'invalid_projectiles' };
+    }
+    for (const rawP of w.projectiles) {
+      if (!isPlainObject(rawP)) return { ok: false, error: 'invalid_projectiles' };
+      if (
+        !isValidNumber(rawP.id, 2, 1e9) ||
+        !Number.isInteger(rawP.id) ||
+        !isValidNumber(rawP.x, 0, WORLD_SIZE) ||
+        !isValidNumber(rawP.y, 0, WORLD_SIZE) ||
+        !isValidNumber(rawP.vx, -100, 100) ||
+        !isValidNumber(rawP.vy, -100, 100) ||
+        !isValidNumber(rawP.damage, 0, 10_000) ||
+        !isValidNumber(rawP.ttl, 0, 10)
+      ) {
+        return { ok: false, error: 'invalid_projectiles' };
+      }
+      if (rawP.id > maxId) maxId = rawP.id;
+      projectiles.push({
+        id: rawP.id,
+        x: rawP.x,
+        y: rawP.y,
+        vx: rawP.vx,
+        vy: rawP.vy,
+        damage: rawP.damage,
+        ttl: rawP.ttl,
+        color: typeof rawP.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(rawP.color) ? rawP.color : '#fde047',
+        fromPlayer: Boolean(rawP.fromPlayer),
+        piercing: Boolean(rawP.piercing),
+      });
+    }
+  }
+
+  // Validate WaveState
+  let wave: WaveState = createInitialWaveState(Math.floor(w.seed));
+  if (w.wave !== undefined) {
+    if (!isPlainObject(w.wave)) return { ok: false, error: 'invalid_wave' };
+    const rw = w.wave;
+    if (
+      !isValidNumber(rw.nightNumber, 0, 10_000) ||
+      !Number.isInteger(rw.nightNumber) ||
+      !isValidNumber(rw.spawnsRemaining, 0, 1000) ||
+      !Number.isInteger(rw.spawnsRemaining) ||
+      !isValidNumber(rw.spawnTimer, -10, 60) ||
+      !isValidDirection(rw.spawnEdge) ||
+      !isValidNumber(rw.totalKilled, 0, 1e9) ||
+      !Number.isInteger(rw.totalKilled) ||
+      !isValidNumber(rw.rngState, 0, 0xffffffff)
+    ) {
+      return { ok: false, error: 'invalid_wave' };
+    }
+    wave = {
+      nightNumber: rw.nightNumber,
+      isNight: Boolean(rw.isNight),
+      duskWarningIssued: Boolean(rw.duskWarningIssued),
+      waveActive: Boolean(rw.waveActive),
+      spawnsRemaining: rw.spawnsRemaining,
+      spawnTimer: rw.spawnTimer,
+      spawnEdge: rw.spawnEdge,
+      totalKilled: rw.totalKilled,
+      rngState: rw.rngState >>> 0,
+    };
+  }
 
   const validTechIds = new Set(TECHS.map((t) => t.id));
   if (w.unlockedTechs !== undefined && !Array.isArray(w.unlockedTechs)) {
@@ -494,7 +656,7 @@ export function deserializeWorld(
   }
   const orbitalLaunches = w.orbitalLaunches === undefined ? 0 : w.orbitalLaunches;
 
-  const hubGenMw = BUILDINGS.orbital_hub.generates_mw;
+  const hubGenMw = BUILDINGS.outpost_core.generates_mw;
   let power: PowerStats = {
     generatedMw: hubGenMw,
     demandedMw: 0,
@@ -578,6 +740,10 @@ export function deserializeWorld(
     grid,
     buildings: validatedBuildings,
     stockpile,
+    player,
+    enemies,
+    projectiles,
+    wave,
     unlockedTechs,
     activeTechId,
     techProgress,
@@ -586,6 +752,7 @@ export function deserializeWorld(
     orbitalLaunches,
     victoryAchieved: Boolean(w.victoryAchieved),
     victoryDismissed: Boolean(w.victoryDismissed),
+    gameOver: Boolean(w.gameOver),
     power,
     telemetry: {
       buckets: cleanBuckets,

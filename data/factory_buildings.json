@@ -4,7 +4,8 @@
     "category": "logistics",
     "size": 1,
     "tier": 0,
-    "speed": 2.0,
+    "max_hp": 65,
+    "speed": 2.2,
     "power_mw": 0,
     "generates_mw": 0,
     "cost": [{ "item": "iron_plate", "count": 1 }]
@@ -14,191 +15,228 @@
     "category": "logistics",
     "size": 1,
     "tier": 1,
-    "speed": 4.0,
+    "max_hp": 95,
+    "speed": 4.5,
     "power_mw": 0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 2 }, { "item": "iron_gear", "count": 1 }]
-  },
-  "belt_mk3": {
-    "id": "belt_mk3",
-    "category": "logistics",
-    "size": 1,
-    "tier": 4,
-    "speed": 8.0,
-    "power_mw": 0,
-    "generates_mw": 0,
-    "cost": [{ "item": "steel_beam", "count": 2 }, { "item": "circuit", "count": 2 }]
+    "cost": [
+      { "item": "steel_plate", "count": 1 },
+      { "item": "iron_gear", "count": 1 }
+    ]
   },
   "tunnel": {
     "id": "tunnel",
     "category": "logistics",
     "size": 1,
     "tier": 1,
-    "speed": 4.0,
+    "max_hp": 90,
+    "speed": 4.5,
     "max_span": 5,
     "power_mw": 0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 4 }, { "item": "iron_gear", "count": 2 }]
+    "cost": [
+      { "item": "iron_plate", "count": 4 },
+      { "item": "iron_gear", "count": 2 }
+    ]
   },
   "splitter": {
     "id": "splitter",
     "category": "logistics",
     "size": 1,
     "tier": 1,
+    "max_hp": 90,
     "speed": 8.0,
     "power_mw": 0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 4 }, { "item": "copper_wire", "count": 2 }]
+    "cost": [
+      { "item": "iron_plate", "count": 3 },
+      { "item": "scrap_wire", "count": 2 }
+    ]
   },
   "merger": {
     "id": "merger",
     "category": "logistics",
     "size": 1,
     "tier": 1,
+    "max_hp": 90,
     "speed": 8.0,
     "power_mw": 0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 4 }, { "item": "iron_gear", "count": 2 }]
+    "cost": [
+      { "item": "iron_plate", "count": 3 },
+      { "item": "iron_gear", "count": 2 }
+    ]
   },
   "inserter": {
     "id": "inserter",
     "category": "logistics",
     "size": 1,
     "tier": 1,
-    "speed": 1.5,
+    "max_hp": 80,
+    "speed": 1.6,
     "power_mw": 0.4,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 2 }, { "item": "iron_gear", "count": 2 }, { "item": "copper_wire", "count": 1 }]
+    "cost": [
+      { "item": "iron_plate", "count": 2 },
+      { "item": "iron_gear", "count": 1 },
+      { "item": "scrap_wire", "count": 1 }
+    ]
   },
   "storage": {
     "id": "storage",
     "category": "logistics",
     "size": 1,
     "tier": 0,
+    "max_hp": 180,
     "capacity": 200,
     "power_mw": 0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 6 }, { "item": "concrete", "count": 2 }]
+    "cost": [
+      { "item": "iron_plate", "count": 5 },
+      { "item": "scrap", "count": 4 }
+    ]
   },
-  "miner_mk1": {
-    "id": "miner_mk1",
+  "miner": {
+    "id": "miner",
     "category": "extraction",
     "size": 1,
     "tier": 0,
-    "speed": 0.75,
+    "max_hp": 130,
+    "speed": 0.85,
     "power_mw": 2.0,
     "generates_mw": 0,
     "requires_resource": "ore",
-    "cost": [{ "item": "iron_plate", "count": 6 }, { "item": "iron_gear", "count": 3 }, { "item": "copper_wire", "count": 2 }]
+    "cost": [
+      { "item": "iron_plate", "count": 4 },
+      { "item": "iron_gear", "count": 2 },
+      { "item": "scrap_wire", "count": 2 }
+    ]
   },
   "miner_mk2": {
     "id": "miner_mk2",
     "category": "extraction",
     "size": 1,
     "tier": 4,
-    "speed": 1.8,
+    "max_hp": 200,
+    "speed": 2.0,
     "power_mw": 5.0,
     "generates_mw": 0,
     "requires_resource": "ore",
-    "cost": [{ "item": "steel_beam", "count": 4 }, { "item": "rotor", "count": 2 }, { "item": "processor", "count": 2 }]
+    "cost": [
+      { "item": "steel_plate", "count": 4 },
+      { "item": "iron_gear", "count": 4 },
+      { "item": "circuit", "count": 2 }
+    ]
   },
   "smelter": {
     "id": "smelter",
     "category": "production",
     "size": 1,
     "tier": 0,
+    "max_hp": 150,
     "speed": 1.0,
     "power_mw": 3.0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 5 }, { "item": "concrete", "count": 4 }]
-  },
-  "constructor": {
-    "id": "constructor",
-    "category": "production",
-    "size": 1,
-    "tier": 0,
-    "speed": 1.0,
-    "power_mw": 4.0,
-    "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 6 }, { "item": "iron_gear", "count": 3 }, { "item": "copper_wire", "count": 4 }]
-  },
-  "foundry": {
-    "id": "foundry",
-    "category": "production",
-    "size": 1,
-    "tier": 2,
-    "speed": 1.0,
-    "power_mw": 8.0,
-    "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 8 }, { "item": "concrete", "count": 6 }, { "item": "iron_gear", "count": 4 }]
+    "cost": [
+      { "item": "iron_plate", "count": 4 },
+      { "item": "scrap", "count": 4 }
+    ]
   },
   "assembler": {
     "id": "assembler",
     "category": "production",
     "size": 1,
-    "tier": 3,
+    "tier": 0,
+    "max_hp": 160,
     "speed": 1.0,
-    "power_mw": 12.0,
+    "power_mw": 4.0,
     "generates_mw": 0,
-    "cost": [{ "item": "steel_beam", "count": 4 }, { "item": "rotor", "count": 3 }, { "item": "circuit", "count": 4 }, { "item": "concrete", "count": 6 }]
+    "cost": [
+      { "item": "iron_plate", "count": 5 },
+      { "item": "iron_gear", "count": 3 },
+      { "item": "scrap_wire", "count": 3 }
+    ]
   },
-  "coal_generator": {
-    "id": "coal_generator",
+  "generator": {
+    "id": "generator",
     "category": "power",
     "size": 1,
-    "tier": 2,
+    "tier": 0,
+    "max_hp": 170,
     "power_mw": 0,
     "generates_mw": 25.0,
-    "fuel_burn_seconds": 4.0,
-    "cost": [{ "item": "iron_plate", "count": 8 }, { "item": "concrete", "count": 5 }, { "item": "copper_wire", "count": 6 }]
-  },
-  "solar_panel": {
-    "id": "solar_panel",
-    "category": "power",
-    "size": 1,
-    "tier": 3,
-    "power_mw": 0,
-    "generates_mw": 14.0,
-    "cost": [{ "item": "steel_beam", "count": 3 }, { "item": "glass_crystal", "count": 4 }, { "item": "circuit", "count": 2 }]
+    "fuel_burn_seconds": 5.0,
+    "cost": [
+      { "item": "iron_plate", "count": 6 },
+      { "item": "iron_gear", "count": 2 },
+      { "item": "scrap_wire", "count": 3 }
+    ]
   },
   "accumulator": {
     "id": "accumulator",
     "category": "power",
     "size": 1,
-    "tier": 3,
+    "tier": 2,
+    "max_hp": 150,
     "power_mw": 0,
     "generates_mw": 0,
     "energy_capacity_mj": 180.0,
     "charge_rate_mw": 15.0,
-    "cost": [{ "item": "steel_beam", "count": 2 }, { "item": "copper_wire", "count": 6 }, { "item": "circuit", "count": 2 }]
+    "cost": [
+      { "item": "steel_plate", "count": 2 },
+      { "item": "scrap_wire", "count": 4 },
+      { "item": "energy_crystal", "count": 2 }
+    ]
   },
-  "geothermal_plant": {
-    "id": "geothermal_plant",
-    "category": "power",
+  "turret": {
+    "id": "turret",
+    "category": "defense",
     "size": 1,
-    "tier": 4,
+    "tier": 0,
+    "max_hp": 220,
+    "capacity": 40,
+    "range": 7.5,
+    "fire_rate": 2.2,
+    "power_mw": 1.2,
+    "generates_mw": 0,
+    "cost": [
+      { "item": "iron_plate", "count": 6 },
+      { "item": "iron_gear", "count": 3 }
+    ]
+  },
+  "wall": {
+    "id": "wall",
+    "category": "defense",
+    "size": 1,
+    "tier": 0,
+    "max_hp": 320,
     "power_mw": 0,
-    "generates_mw": 60.0,
-    "requires_resource": "geothermal_vent",
-    "cost": [{ "item": "modular_frame", "count": 3 }, { "item": "silicon_wafer", "count": 4 }, { "item": "concrete", "count": 10 }, { "item": "processor", "count": 2 }]
+    "generates_mw": 0,
+    "cost": [{ "item": "scrap", "count": 4 }]
   },
   "research_lab": {
     "id": "research_lab",
     "category": "special",
     "size": 1,
     "tier": 2,
+    "max_hp": 180,
     "speed": 2.0,
-    "power_mw": 10.0,
+    "power_mw": 8.0,
     "generates_mw": 0,
-    "cost": [{ "item": "iron_plate", "count": 8 }, { "item": "glass_crystal", "count": 4 }, { "item": "copper_wire", "count": 8 }]
+    "cost": [
+      { "item": "iron_plate", "count": 6 },
+      { "item": "scrap_wire", "count": 4 },
+      { "item": "energy_crystal", "count": 2 }
+    ]
   },
-  "orbital_hub": {
-    "id": "orbital_hub",
+  "outpost_core": {
+    "id": "outpost_core",
     "category": "special",
     "size": 3,
     "tier": 0,
+    "max_hp": 1000,
     "power_mw": 0,
-    "generates_mw": 20.0,
+    "generates_mw": 18.0,
     "cost": []
   }
 }

@@ -241,7 +241,7 @@ export function decodeBlueprint(
     if (
       typeof e.type !== 'string' ||
       !VALID_BUILDING_IDS.has(e.type) ||
-      e.type === 'orbital_hub'
+      e.type === 'outpost_core'
     ) {
       return { ok: false, error: 'unknown_building' };
     }
@@ -295,49 +295,46 @@ export function decodeBlueprint(
 
 export const STARTER_BLUEPRINTS: BlueprintData[] = [
   {
-    name: 'Linha Fundição + Prensa 2x',
+    name: 'Reciclagem Dupla de Sucata',
     width: 4,
     height: 3,
     entries: [
-      { dx: 0, dy: 0, type: 'smelter', dir: 1, recipeId: 'smelt_iron' },
-      { dx: 1, dy: 0, type: 'constructor', dir: 1, recipeId: 'press_plate' },
-      { dx: 2, dy: 0, type: 'belt_mk1', dir: 1 },
-      { dx: 3, dy: 0, type: 'belt_mk1', dir: 2 },
-      { dx: 0, dy: 2, type: 'smelter', dir: 1, recipeId: 'smelt_iron' },
-      { dx: 1, dy: 2, type: 'constructor', dir: 1, recipeId: 'press_plate' },
-      { dx: 2, dy: 2, type: 'belt_mk1', dir: 1 },
-      { dx: 3, dy: 2, type: 'belt_mk1', dir: 0 },
-      { dx: 3, dy: 1, type: 'merger', dir: 1 },
+      { dx: 0, dy: 0, type: 'smelter', dir: 1, recipeId: 'recycle_scrap' },
+      { dx: 1, dy: 0, type: 'belt_mk1', dir: 1 },
+      { dx: 2, dy: 0, type: 'belt_mk1', dir: 2 },
+      { dx: 0, dy: 2, type: 'smelter', dir: 1, recipeId: 'recycle_scrap' },
+      { dx: 1, dy: 2, type: 'belt_mk1', dir: 1 },
+      { dx: 2, dy: 2, type: 'belt_mk1', dir: 0 },
+      { dx: 2, dy: 1, type: 'belt_mk1', dir: 1 },
+      { dx: 3, dy: 1, type: 'storage', dir: 1 },
     ],
   },
   {
-    name: 'Manifold de Circuitos',
+    name: 'Linha de Munição + 2 Torres',
     width: 5,
     height: 3,
     entries: [
-      { dx: 0, dy: 0, type: 'smelter', dir: 1, recipeId: 'smelt_iron' },
-      { dx: 1, dy: 0, type: 'constructor', dir: 1, recipeId: 'press_plate' },
-      { dx: 2, dy: 0, type: 'belt_mk2', dir: 1 },
-      { dx: 3, dy: 0, type: 'belt_mk2', dir: 2 },
-      { dx: 0, dy: 2, type: 'smelter', dir: 1, recipeId: 'smelt_copper' },
-      { dx: 1, dy: 2, type: 'constructor', dir: 1, recipeId: 'draw_wire' },
-      { dx: 2, dy: 2, type: 'belt_mk2', dir: 1 },
-      { dx: 3, dy: 2, type: 'belt_mk2', dir: 0 },
-      { dx: 3, dy: 1, type: 'assembler', dir: 1, recipeId: 'assemble_circuit' },
-      { dx: 4, dy: 1, type: 'belt_mk2', dir: 1 },
+      { dx: 0, dy: 1, type: 'assembler', dir: 1, recipeId: 'craft_ammo' },
+      { dx: 1, dy: 1, type: 'splitter', dir: 1 },
+      { dx: 1, dy: 0, type: 'belt_mk1', dir: 1 },
+      { dx: 2, dy: 0, type: 'turret', dir: 1 },
+      { dx: 1, dy: 2, type: 'belt_mk1', dir: 1 },
+      { dx: 2, dy: 2, type: 'turret', dir: 1 },
+      { dx: 4, dy: 0, type: 'wall', dir: 1 },
+      { dx: 4, dy: 1, type: 'wall', dir: 1 },
+      { dx: 4, dy: 2, type: 'wall', dir: 1 },
     ],
   },
   {
-    name: 'Bloco Solar + Acumulador',
+    name: 'Usina Dupla + Acumulador',
     width: 3,
-    height: 2,
+    height: 3,
     entries: [
-      { dx: 0, dy: 0, type: 'solar_panel', dir: 0 },
-      { dx: 1, dy: 0, type: 'solar_panel', dir: 0 },
-      { dx: 2, dy: 0, type: 'solar_panel', dir: 0 },
-      { dx: 0, dy: 1, type: 'solar_panel', dir: 0 },
-      { dx: 1, dy: 1, type: 'accumulator', dir: 0 },
-      { dx: 2, dy: 1, type: 'solar_panel', dir: 0 },
+      { dx: 0, dy: 0, type: 'belt_mk1', dir: 1 },
+      { dx: 1, dy: 0, type: 'generator', dir: 1 },
+      { dx: 0, dy: 2, type: 'belt_mk1', dir: 1 },
+      { dx: 1, dy: 2, type: 'generator', dir: 1 },
+      { dx: 2, dy: 1, type: 'accumulator', dir: 0 },
     ],
   },
 ];

@@ -1,9 +1,7 @@
 /**
  * Fixed 20 Hz two-phase deterministic simulation engine (Phase 1 internals, Phase 2A push, Phase 2B pull).
- * Game rules: `design/gdd/factory-systems.md`.
- * Architecture: `docs/architecture/architecture.md` (zero DOM dependencies).
- * Threading contract: single-threaded synchronous execution only; scratch pools, flat 4096-tile
- * buffers, and returned `SimulationAudioEvent[]` are reused across ticks with zero steady-state GC.
+ * Connects extraction, smelting, assembly, fuel generators, and ammo-fed Defense Turrets.
+ * Zero DOM dependencies.
  */
 import {
   BUILDINGS,
@@ -17,9 +15,12 @@ import {
   TECH_BY_ID,
   TILE_COUNT,
   getRecipesForBuilding,
+  isAmmoItem,
   isBeltType,
+  isMinerType,
   isProcessorType,
   oppositeDir,
+  resourceToItemId,
   transitionBuildingStatus,
 } from '../core/data';
 import type {
@@ -81,6 +82,12 @@ interface PullProposal {
 
 export interface SimulationHooks {
   onPowerStep?: (world: WorldState, config: GameConfig, dt: number) => void;
+  onCombatStep?: (
+    world: WorldState,
+    config: GameConfig,
+    dt: number,
+    events: SimulationAudioEvent[]
+  ) => void;
   onItemProduced?: (world: WorldState, item: ItemId, count: number) => void;
   onItemConsumed?: (world: WorldState, item: ItemId, count: number) => void;
   onHubDelivered?: (
@@ -99,8 +106,7 @@ export interface SimulationHooks {
   onTickEnd?: (world: WorldState) => void;
 }
 
-// shortcut: fixed 4096-tile flat scratch buffers and 8192-slot pools, switch to sparse maps/dynamic pools if world exceeds 128x128
-// --- Pre-allocated object pools & 4096-tile flat scratch buffers ---
+// shortcut: fixed 9216-tile flat scratch buffers and 16384-slot pools, switch to sparse maps/dynamic pools if world exceeds 128x128
 const slotPool: BeltSlot[] = [];
 const tunnelItemPool: TunnelItem[] = [];
 const itemStackPool: ItemStack[] = [];
@@ -109,7 +115,7 @@ const pushPool: PushProposal[] = [];
 let pushCount = 0;
 const pushHead = new Int32Array(TILE_COUNT).fill(-1);
 const pushTail = new Int32Array(TILE_COUNT).fill(-1);
-const pushNext = new Int32Array(TILE_COUNT).fill(-1);
+const pushNext = new Int32Array(TILE_COUNT * 4).fill(-1);
 const dirtyPushTargets = new Int32Array(TILE_COUNT);
 let dirtyPushCount = 0;
 const acceptedIndices = new Int32Array(TILE_COUNT * 4);
@@ -120,7 +126,7 @@ const pullPool: PullProposal[] = [];
 let pullCount = 0;
 const pullHead = new Int32Array(TILE_COUNT).fill(-1);
 const pullTail = new Int32Array(TILE_COUNT).fill(-1);
-const pullNext = new Int32Array(TILE_COUNT).fill(-1);
+const pullNext = new Int32Array(TILE_COUNT * 4).fill(-1);
 const dirtyPullSources = new Int32Array(TILE_COUNT);
 let dirtyPullCount = 0;
 const candPullScratch: PullProposal[] = [];
@@ -139,7 +145,7 @@ function acquireBeltSlot(item: ItemId, progress: number, sourceDir: Direction): 
 }
 
 function releaseBeltSlot(slot: BeltSlot): void {
-  if (slotPool.length < 8192) {
+  if (slotPool.length < 16384) {
     slotPool.push(slot);
   }
 }
@@ -168,7 +174,7 @@ function acquireTunnelItem(item: ItemId, progress: number): TunnelItem {
 }
 
 function releaseTunnelItem(entry: TunnelItem): void {
-  if (tunnelItemPool.length < 8192) {
+  if (tunnelItemPool.length < 16384) {
     tunnelItemPool.push(entry);
   }
 }
@@ -210,6 +216,7 @@ function recordPushProposal(
   viaInserter: boolean,
   splitterIdx: number
 ): void {
+  if (pushCount >= TILE_COUNT * 4) return;
   if (pushCount >= pushPool.length) {
     pushPool.push({
       source,
@@ -236,6 +243,7 @@ function recordPushProposal(
 }
 
 function recordPullProposal(inserter: BuildingEntity, source: BuildingEntity, item: ItemId): void {
+  if (pullCount >= TILE_COUNT * 4) return;
   if (pullCount >= pullPool.length) {
     pullPool.push({ inserter, source, item });
   } else {
@@ -376,7 +384,7 @@ function canTargetAccept(
   viaInserter: boolean,
   config: GameConfig
 ): boolean {
-  if (target.type === 'orbital_hub') return true;
+  if (target.type === 'outpost_core') return true;
 
   if (isBeltType(target.type)) {
     if (!viaInserter && fromSide === target.dir) return false;
@@ -409,9 +417,17 @@ function canTargetAccept(
     return totalInventoryCount(target.inventory) < cap;
   }
 
-  if (target.type === 'coal_generator') {
+  if (target.type === 'generator') {
     const itemDef = ITEMS[item];
-    return Boolean(itemDef && itemDef.fuel_value > 0) && (target.inputBuffer[item] ?? 0) < 10;
+    return Boolean(itemDef && itemDef.fuel_value > 0) && (target.inputBuffer[item] ?? 0) < 12;
+  }
+
+  if (target.type === 'turret') {
+    if (!isAmmoItem(item)) return false;
+    const cap = BUILDINGS.turret.capacity ?? 40;
+    const totalAmmo =
+      (target.inputBuffer.ammo_round ?? 0) + (target.inputBuffer.piercing_ammo ?? 0);
+    return totalAmmo < cap;
   }
 
   if (target.type === 'research_lab') {
@@ -449,7 +465,7 @@ function insertIntoTarget(
   config: GameConfig,
   hooks?: SimulationHooks
 ): void {
-  if (target.type === 'orbital_hub') {
+  if (target.type === 'outpost_core') {
     world.stockpile[item] = (world.stockpile[item] ?? 0) + 1;
     hooks?.onHubDelivered?.(world, item, events);
     return;
@@ -471,7 +487,8 @@ function insertIntoTarget(
   }
 
   if (
-    target.type === 'coal_generator' ||
+    target.type === 'generator' ||
+    target.type === 'turret' ||
     target.type === 'research_lab' ||
     isProcessorType(target.type)
   ) {
@@ -501,7 +518,19 @@ function findPullableItemForTarget(
     return null;
   }
 
-  if (source.type === 'miner_mk1' || source.type === 'miner_mk2' || isProcessorType(source.type)) {
+  if (source.type === 'outpost_core') {
+    for (const k in world.stockpile) {
+      const count = world.stockpile[k as ItemId];
+      if (!count || count <= 0) continue;
+      const item = k as ItemId;
+      if (canTargetAccept(world, target, item, fromSide, true, config)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  if (isMinerType(source.type) || isProcessorType(source.type)) {
     if (source.outputBuffer && source.outputBuffer.count > 0) {
       if (canTargetAccept(world, target, source.outputBuffer.item, fromSide, true, config)) {
         return source.outputBuffer.item;
@@ -523,8 +552,8 @@ function findPullableItemForTarget(
   return null;
 }
 
-function removeOneFromPullSource(source: BuildingEntity, item: ItemId): boolean {
-  if (source.type === 'miner_mk1' || source.type === 'miner_mk2' || isProcessorType(source.type)) {
+function removeOneFromPullSource(world: WorldState, source: BuildingEntity, item: ItemId): boolean {
+  if (isMinerType(source.type) || isProcessorType(source.type)) {
     if (!source.outputBuffer || source.outputBuffer.item !== item || source.outputBuffer.count <= 0) {
       return false;
     }
@@ -549,6 +578,13 @@ function removeOneFromPullSource(source: BuildingEntity, item: ItemId): boolean 
     return true;
   }
 
+  if (source.type === 'outpost_core') {
+    const cur = world.stockpile[item] ?? 0;
+    if (cur <= 0) return false;
+    world.stockpile[item] = cur - 1;
+    return true;
+  }
+
   return false;
 }
 
@@ -569,7 +605,7 @@ function advanceInternals(
     const b = entities[i];
 
     if (isBeltType(b.type) || b.type === 'splitter' || b.type === 'merger') {
-      const fallbackSpeed = b.type === 'splitter' || b.type === 'merger' ? 8 : 2;
+      const fallbackSpeed = b.type === 'splitter' || b.type === 'merger' ? 8 : 2.2;
       const speed = (BUILDINGS[b.type].speed ?? fallbackSpeed) * beltMult;
       const step = speed * DT;
       if (b.slots.length >= 1) {
@@ -585,7 +621,7 @@ function advanceInternals(
     if (b.type === 'tunnel') {
       if (b.tunnelMode === 'entrance') {
         const exit = b.pairedId ? world.buildings[b.pairedId] : undefined;
-        const speed = (BUILDINGS.tunnel.speed ?? 4) * beltMult;
+        const speed = (BUILDINGS.tunnel.speed ?? 4.5) * beltMult;
         const step = speed * DT;
         const q = b.tunnelQueue;
         for (let qi = 0; qi < q.length; qi++) {
@@ -608,7 +644,7 @@ function advanceInternals(
         transitionBuildingStatus(b, 'no_power');
         continue;
       }
-      const speed = (BUILDINGS.inserter.speed ?? 1.5) * overdriveMult * satisfaction;
+      const speed = (BUILDINGS.inserter.speed ?? 1.6) * overdriveMult * satisfaction;
       if (b.inserterItem !== null) {
         b.inserterProgress = Math.min(1.0, b.inserterProgress + speed * 2 * DT);
         transitionBuildingStatus(b, 'working');
@@ -621,9 +657,10 @@ function advanceInternals(
       continue;
     }
 
-    if (b.type === 'miner_mk1' || b.type === 'miner_mk2') {
+    if (isMinerType(b.type)) {
       const res = world.resources[tileIndex(b.x, b.y)];
-      if (res === 'none' || res === 'geothermal_vent') {
+      const ore = resourceToItemId(res);
+      if (!ore) {
         transitionBuildingStatus(b, 'no_resource');
         continue;
       }
@@ -636,16 +673,10 @@ function advanceInternals(
         continue;
       }
 
-      const rate =
-        (BUILDINGS[b.type].speed ?? 0.75) *
-        b.clock *
-        (1 + b.geoBonus) *
-        mineMult *
-        satisfaction;
+      const rate = (BUILDINGS[b.type].speed ?? 0.85) * b.clock * mineMult * satisfaction;
       b.craftProgress += rate * DT;
       if (b.craftProgress >= 1.0) {
         b.craftProgress -= 1.0;
-        const ore = res as ItemId;
         if (b.outputBuffer && b.outputBuffer.item === ore) {
           b.outputBuffer.count += 1;
         } else {
@@ -672,7 +703,7 @@ function advanceInternals(
       const outStack = recipe.outputs[0];
       const outputBlocked =
         b.outputBuffer !== null &&
-        (b.outputBuffer.item !== outStack.item || b.outputBuffer.count + outStack.count > 20);
+        (b.outputBuffer.item !== outStack.item || b.outputBuffer.count + outStack.count > 24);
 
       if (b.craftProgress <= 0) {
         if (!hasAllRecipeInputs(recipe, b.inputBuffer)) {
@@ -691,8 +722,7 @@ function advanceInternals(
         b.craftProgress = 0.0001;
       }
 
-      const rate =
-        (1 / recipe.duration) * b.clock * (1 + b.geoBonus) * craftMult * satisfaction;
+      const rate = (1 / recipe.duration) * b.clock * craftMult * satisfaction;
       b.craftProgress += rate * DT;
 
       if (b.craftProgress >= 1.0) {
@@ -783,7 +813,7 @@ function collectPushProposals(world: WorldState, config: GameConfig): void {
       continue;
     }
 
-    if (b.type === 'miner_mk1' || b.type === 'miner_mk2' || isProcessorType(b.type)) {
+    if (isMinerType(b.type) || isProcessorType(b.type)) {
       if (b.outputBuffer && b.outputBuffer.count > 0) {
         const tx = b.x + DIR_DX[b.dir];
         const ty = b.y + DIR_DY[b.dir];
@@ -837,9 +867,10 @@ function resolveAndCommitPushes(
     if (!target) continue;
 
     if (
-      target.type === 'orbital_hub' ||
+      target.type === 'outpost_core' ||
       target.type === 'storage' ||
-      target.type === 'coal_generator' ||
+      target.type === 'generator' ||
+      target.type === 'turret' ||
       target.type === 'research_lab' ||
       isProcessorType(target.type)
     ) {
@@ -878,7 +909,6 @@ function resolveAndCommitPushes(
         chosenIdx = 0;
       }
       if (chosenIdx !== -1) {
-        // Recover original pushPool index via sequential walk
         let walk = pushHead[key];
         for (let step = 0; step < chosenIdx && walk !== -1; step++) {
           walk = pushNext[walk];
@@ -888,7 +918,6 @@ function resolveAndCommitPushes(
       continue;
     }
 
-    // Belts, splitters, tunnel entrances accept at most 1 item/tick, deterministic by source.id order
     const pickPos = (world.tick + first.targetX * 31 + first.targetY) % candPushScratch.length;
     let walk = pushHead[key];
     for (let step = 0; step < pickPos && walk !== -1; step++) {
@@ -897,14 +926,12 @@ function resolveAndCommitPushes(
     if (walk !== -1) acceptedIndices[acceptedCount++] = walk;
   }
 
-  // Clear touched bucket heads/tails in O(active targets)
   for (let d = 0; d < dirtyPushCount; d++) {
     const key = dirtyPushTargets[d];
     pushHead[key] = -1;
     pushTail[key] = -1;
   }
 
-  // Atomic commit: detach from sources and insert into targets
   for (let a = 0; a < acceptedCount; a++) {
     const proposal = pushPool[acceptedIndices[a]];
     const target = proposal.target;
@@ -937,7 +964,7 @@ function resolveAndCommitPushes(
         src.inserterProgress = 1.0;
         detached = true;
       }
-    } else if (src.type === 'miner_mk1' || src.type === 'miner_mk2' || isProcessorType(src.type)) {
+    } else if (isMinerType(src.type) || isProcessorType(src.type)) {
       if (src.outputBuffer && src.outputBuffer.count > 0) {
         src.outputBuffer.count -= 1;
         if (src.outputBuffer.count <= 0) {
@@ -986,7 +1013,9 @@ function resolveInserterPulls(world: WorldState, config: GameConfig): void {
   dirtyPullCount = 0;
   for (let i = 0; i < pullCount; i++) {
     const p = pullPool[i];
-    const key = tileIndex(p.source.x, p.source.y);
+    const key = isHubTile(p.source.x, p.source.y)
+      ? HUB_CANONICAL_TILE
+      : tileIndex(p.source.x, p.source.y);
     pullNext[i] = -1;
     if (pullHead[key] === -1) {
       pullHead[key] = i;
@@ -1012,7 +1041,7 @@ function resolveInserterPulls(world: WorldState, config: GameConfig): void {
         (world.tick + candPullScratch[0].source.x * 17 + candPullScratch[0].source.y) %
           candPullScratch.length
       ];
-    if (removeOneFromPullSource(pick.source, pick.item)) {
+    if (removeOneFromPullSource(world, pick.source, pick.item)) {
       pick.inserter.inserterItem = pick.item;
       pick.inserter.inserterPhase = 'to_target';
       pick.inserter.inserterProgress = 0;
@@ -1024,17 +1053,13 @@ function resolveInserterPulls(world: WorldState, config: GameConfig): void {
   }
 }
 
-/**
- * Advances one deterministic 20 Hz simulation tick across all entities and logistics phases.
- * Note: Returns a reusable per-tick event buffer; consume synchronously before the next tick.
- * @example const events = stepSimulation(world, DEFAULT_CONFIG, FULL_SIM_HOOKS);
- */
 export function stepSimulation(
   world: WorldState,
   config: GameConfig = DEFAULT_CONFIG,
   hooks?: SimulationHooks
 ): SimulationAudioEvent[] {
   tickEvents.length = 0;
+  if (world.gameOver) return tickEvents;
 
   world.tick += 1;
   const cycleSec = Math.max(10, config.day_cycle_seconds.value);
@@ -1047,16 +1072,14 @@ export function stepSimulation(
 
   const overdriveMult = isFeatureUnlocked(world, 'orbital_overdrive') ? OVERDRIVE_SPEED_MULT : 1.0;
 
-  // Phase 1: Advance internal belt slots, tunnel travel, inserter arms, miners & crafters
   advanceInternals(world, config, tickEvents, overdriveMult, hooks);
 
-  // Phase 2A: Order-independent Push resolution
   collectPushProposals(world, config);
   resolveAndCommitPushes(world, config, tickEvents, hooks);
 
-  // Phase 2B: Order-independent Inserter Pull resolution
   resolveInserterPulls(world, config);
 
+  hooks?.onCombatStep?.(world, config, DT, tickEvents);
   hooks?.onTickEnd?.(world);
 
   return tickEvents;

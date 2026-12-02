@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://aetherforge.local/schemas/config.schema.json",
-  "title": "AETHERFORGE Live Tuning Configuration",
+  "$id": "https://scrapline.local/schemas/config.schema.json",
+  "title": "Scrapline Live Tuning Configuration",
   "description": "Schema for data/config.json runtime tuning knobs formatted as { value, min, max, step, description }.",
   "type": "object",
   "required": [
@@ -11,6 +11,7 @@
     "craft_speed_mult",
     "power_output_mult",
     "day_cycle_seconds",
+    "threat_mult",
     "free_build"
   ],
   "additionalProperties": false,
@@ -25,6 +26,7 @@
     "craft_speed_mult": { "$ref": "#/$defs/tuning_knob" },
     "power_output_mult": { "$ref": "#/$defs/tuning_knob" },
     "day_cycle_seconds": { "$ref": "#/$defs/tuning_knob" },
+    "threat_mult": { "$ref": "#/$defs/tuning_knob" },
     "free_build": { "$ref": "#/$defs/tuning_knob_int" }
   },
   "$defs": {

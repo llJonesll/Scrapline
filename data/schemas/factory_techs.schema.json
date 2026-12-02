@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://aetherforge.local/schemas/factory_techs.schema.json",
-  "title": "AETHERFORGE Tech Tree and Orbital Phases",
-  "description": "Schema for data/factory_techs.json defining technology tiers and orbital elevator cargo phases.",
+  "$id": "https://scrapline.local/schemas/factory_techs.schema.json",
+  "title": "Scrapline Tech Tree and Sector Stabilization Milestones",
+  "description": "Schema for data/factory_techs.json defining technology tiers and Outpost Core stabilization phases.",
   "type": "object",
   "required": ["techs", "orbital_phases"],
   "additionalProperties": false,
@@ -63,12 +63,13 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["overclock", "quantum_recipes", "orbital_overdrive"]
+            "enum": [
+              "suit_logistics_uplink",
+              "steel_metallurgy",
+              "overclock",
+              "orbital_overdrive"
+            ]
           }
-        },
-        "unlocks_recipes": {
-          "type": "array",
-          "items": { "type": "string", "pattern": "^[a-z0-9_]+$" }
         }
       }
     },

@@ -27,6 +27,13 @@ import {
 } from './game/blueprints';
 import { createDemoWorld } from './game/demo';
 import {
+  fireSuitBlaster,
+  handCraftRecipe,
+  isWithinPlayerRange,
+  stepPlayer,
+  useRepairKit,
+} from './game/player';
+import {
   canStartTech,
   loadPhaseFromStockpile,
   tickWorld,
@@ -35,42 +42,44 @@ import {
 import { deserializeWorld, loadFromStorage, saveToStorage } from './game/save';
 import {
   canPlaceBuilding,
+  collectFromCoreToPlayer,
   createWorld,
+  depositPlayerToCore,
   getBuildingAt,
   inBounds,
-  isBuildingUnlocked,
+  loadBuildingFromPlayer,
   mineTileManual,
   placeBuilding,
   removeBuilding,
   rotateBuilding,
   setMachineClock,
   setMachineRecipe,
+  tileIndex,
+  withdrawFromStorageBuilding,
 } from './game/world';
 import { installGameHook } from './hook';
 import { GamepadController } from './input/gamepad';
 import {
   BASE_TILE_PX,
-  CameraState,
+  type CameraState,
   FactoryRenderer,
   type RenderOptions,
 } from './render/renderer';
-import {
-  type FiguresGalleryLabels,
-  renderFiguresGallery,
-} from './render/sprites';
+import { clearIconCaches, type FiguresGalleryLabels, renderFiguresGallery } from './render/sprites';
+import { initSpriteLoader } from './render/spriteLoader';
 import './style.css';
 import {
   COLORBLIND_MODES,
   FactoryHud,
   HOTBAR_CATEGORIES,
-  HotbarCategoryId,
-  HudActions,
-  HudViewState,
-  ModalId,
-  ToolSelection,
+  type HotbarCategoryId,
+  type HudActions,
+  type HudViewState,
+  type ModalId,
+  type ToolSelection,
   UI_SCALES,
 } from './ui/hud';
-import { ColorblindMode, Locale, UiScale, getBundle } from './ui/i18n';
+import { type ColorblindMode, type Locale, type UiScale, getBundle } from './ui/i18n';
 
 const UI_PREFS_KEY = 'scrapline_ui_prefs_v1';
 
@@ -94,9 +103,11 @@ function getSafeStorage(): Storage | null {
 
 function systemPrefersReducedMotion(): boolean {
   try {
-    return typeof window !== 'undefined' &&
+    return (
+      typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
   } catch {
     return false;
   }
@@ -144,14 +155,12 @@ function loadInitialUiPrefs(): StoredUiPrefs {
         }
       }
     } catch {
-      // Ignore malformed stored preferences and keep defaults
+      // Ignore malformed stored preferences
     }
   }
 
   const urlLocale = parseLocaleParam(window.location.search);
-  if (urlLocale) {
-    defaults.locale = urlLocale;
-  }
+  if (urlLocale) defaults.locale = urlLocale;
   return defaults;
 }
 
@@ -167,7 +176,7 @@ function saveUiPrefs(view: HudViewState): void {
     };
     storage.setItem(UI_PREFS_KEY, JSON.stringify(payload));
   } catch {
-    // Ignore storage quota errors for UI preferences
+    // Ignore storage quota errors
   }
 }
 
@@ -175,9 +184,7 @@ const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
 const ctx = canvas.getContext('2d')!;
 
-const isFiguresScene =
-  new URLSearchParams(window.location.search).get('scene') === 'figures';
-
+const isFiguresScene = new URLSearchParams(window.location.search).get('scene') === 'figures';
 const initialPrefs = loadInitialUiPrefs();
 
 let config: GameConfig = createDefaultConfig();
@@ -185,11 +192,20 @@ let world: WorldState = createWorld(config.seed.value);
 const sound = new SoundEngine();
 const renderer = new FactoryRenderer();
 
+// Preload all SpriteForge pixel-art sheets and refresh HUD icon caches when images finish loading
+initSpriteLoader(() => {
+  clearIconCaches();
+  if (!isFiguresScene && view.scene === 'play') {
+    renderHudNow();
+  }
+});
+
 const cam: CameraState = {
-  x: HUB_ORIGIN + HUB_SIZE * 0.5,
-  y: HUB_ORIGIN + HUB_SIZE * 0.5,
-  zoom: 1.0,
+  x: world.player.x,
+  y: world.player.y,
+  zoom: 1.35,
 };
+let camFollowPlayer = true;
 
 const view: HudViewState = {
   scene: 'title',
@@ -233,9 +249,6 @@ let knownUnlockedTechs = new Set<string>(world.unlockedTechs);
 let powerWarnActive = world.power.satisfaction < 0.99;
 let lastPowerToastMs = 0;
 let victoryNotified = world.victoryAchieved;
-let cachedFiguresLocale: Locale | null = null;
-let cachedFiguresReduced: boolean | null = null;
-let cachedFiguresLabels: FiguresGalleryLabels | undefined;
 
 const renderOpts: RenderOptions = {
   showAltMode: view.showAltMode,
@@ -260,25 +273,16 @@ let viewportH = window.innerHeight;
 let currentDpr = Math.max(1, window.devicePixelRatio || 1);
 
 function getFiguresLabels(): FiguresGalleryLabels {
-  if (
-    cachedFiguresLabels &&
-    cachedFiguresLocale === view.locale &&
-    cachedFiguresReduced === view.reducedMotion
-  ) {
-    return cachedFiguresLabels;
-  }
   const bundle = getBundle(view.locale);
-  cachedFiguresLocale = view.locale;
-  cachedFiguresReduced = view.reducedMotion;
-  cachedFiguresLabels = {
+  return {
     title: bundle.figures_title,
     itemsHeading: `${bundle.figures_items_heading} (${ITEM_IDS.length})`,
     buildingsHeading: `${bundle.figures_buildings_heading} (${BUILDING_IDS.length})`,
     items: bundle.items,
     buildings: bundle.buildings,
+    entities: bundle.enemies,
     reducedMotion: view.reducedMotion,
   };
-  return cachedFiguresLabels;
 }
 
 function applyUiPreferencesToDom(): void {
@@ -297,10 +301,11 @@ function syncWorldTracking(w: WorldState): void {
   victoryNotified = w.victoryAchieved;
 }
 
-function resetCamera(): void {
-  cam.x = HUB_ORIGIN + HUB_SIZE * 0.5;
-  cam.y = HUB_ORIGIN + HUB_SIZE * 0.5;
-  cam.zoom = 1.0;
+function snapCameraToPlayer(zoom = 1.35): void {
+  cam.x = world.player.x;
+  cam.y = world.player.y;
+  cam.zoom = zoom;
+  camFollowPlayer = true;
 }
 
 function clearPointerAndDragState(): void {
@@ -309,38 +314,6 @@ function clearPointerAndDragState(): void {
   isRightDown = false;
   isPanDown = false;
   dragPath = [];
-}
-
-function clampTileCoord(v: number): number {
-  return Math.max(0, Math.min(world.size - 1, v));
-}
-
-function ensureHoverTile(): { x: number; y: number } {
-  if (!hoverTile || !inBounds(hoverTile.x, hoverTile.y)) {
-    hoverTile = {
-      x: clampTileCoord(Math.floor(cam.x)),
-      y: clampTileCoord(Math.floor(cam.y)),
-    };
-  }
-  return hoverTile;
-}
-
-function moveGridCursor(dx: number, dy: number): void {
-  const cur = ensureHoverTile();
-  hoverTile = {
-    x: clampTileCoord(cur.x + dx),
-    y: clampTileCoord(cur.y + dy),
-  };
-
-  const tilePx = BASE_TILE_PX * cam.zoom;
-  const halfVisX = (viewportW / tilePx) * 0.42;
-  const halfVisY = (viewportH / tilePx) * 0.42;
-  const tx = hoverTile.x + 0.5;
-  const ty = hoverTile.y + 0.5;
-  if (tx < cam.x - halfVisX) cam.x = Math.max(0, tx + halfVisX * 0.6);
-  else if (tx > cam.x + halfVisX) cam.x = Math.min(world.size, tx - halfVisX * 0.6);
-  if (ty < cam.y - halfVisY) cam.y = Math.max(0, ty + halfVisY * 0.6);
-  else if (ty > cam.y + halfVisY) cam.y = Math.min(world.size, ty - halfVisY * 0.6);
 }
 
 function renderHudNow(): void {
@@ -357,7 +330,7 @@ function startNewFactory(): void {
   hoverTile = null;
   copyStart = null;
   clearPointerAndDragState();
-  resetCamera();
+  snapCameraToPlayer(1.35);
   syncWorldTracking(world);
   renderHudNow();
 }
@@ -381,7 +354,7 @@ const hudActions: HudActions = {
       view.activeModal = 'none';
       hoverTile = null;
       clearPointerAndDragState();
-      resetCamera();
+      snapCameraToPlayer(1.35);
       syncWorldTracking(world);
       sound.emit('ui_save');
       hud.showToast(t.msg_loaded);
@@ -402,9 +375,7 @@ const hudActions: HudActions = {
     view.activeModal = 'none';
     hoverTile = null;
     clearPointerAndDragState();
-    cam.x = HUB_ORIGIN + 1;
-    cam.y = HUB_ORIGIN + 1;
-    cam.zoom = 0.85;
+    snapCameraToPlayer(1.15);
     syncWorldTracking(world);
     renderHudNow();
   },
@@ -443,9 +414,6 @@ const hudActions: HudActions = {
     sound.unlock();
     sound.emit('ui_tick');
     view.reducedMotion = !view.reducedMotion;
-    if (view.reducedMotion && world.rocketTimer > 0) {
-      world.rocketTimer = 0;
-    }
     applyUiPreferencesToDom();
     saveUiPrefs(view);
     renderHudNow();
@@ -503,14 +471,7 @@ const hudActions: HudActions = {
   },
   onOpenModal: (modal: ModalId) => {
     sound.unlock();
-    const prevModal = view.activeModal;
-    if (modal !== 'none' && modal !== prevModal) {
-      sound.emit('ui_modal_open');
-    } else if (modal === 'none' && prevModal !== 'none') {
-      sound.emit('ui_modal_close');
-    } else {
-      sound.emit('ui_tick');
-    }
+    sound.emit(modal === 'none' ? 'ui_modal_close' : 'ui_modal_open');
     view.activeModal = modal;
     if (modal !== 'none') clearPointerAndDragState();
     renderHudNow();
@@ -541,7 +502,7 @@ const hudActions: HudActions = {
     view.activeModal = 'none';
     hoverTile = null;
     clearPointerAndDragState();
-    resetCamera();
+    snapCameraToPlayer(1.35);
     syncWorldTracking(world);
     sound.emit('ui_save');
     hud.showToast(t.msg_loaded);
@@ -561,7 +522,7 @@ const hudActions: HudActions = {
     try {
       void navigator.clipboard?.writeText(code).catch(() => {});
     } catch {
-      // Clipboard API may be unavailable in non-secure contexts
+      // Clipboard unavailable
     }
     sound.emit('bp_copy');
     hud.showToast(getBundle(view.locale).msg_bp_copied);
@@ -601,6 +562,9 @@ const hudActions: HudActions = {
         hud.showToast(t.msg_phase_loaded);
       }
       renderHudNow();
+    } else {
+      sound.emit('ui_error');
+      hud.showToast(t.msg_no_materials, true);
     }
   },
   onSkipRocketAnimation: () => {
@@ -701,6 +665,88 @@ const hudActions: HudActions = {
     view.activeModal = 'none';
     renderHudNow();
   },
+  onPullCoreToBag: () => {
+    sound.unlock();
+    const t = getBundle(view.locale);
+    const moved = collectFromCoreToPlayer(world);
+    if (moved > 0) {
+      sound.emit('hub_load');
+      hud.showToast(t.msg_core_pulled);
+    } else {
+      sound.emit('ui_error');
+      hud.showToast(t.msg_need_near_core, true);
+    }
+    renderHudNow();
+  },
+  onPushBagToCore: () => {
+    sound.unlock();
+    const t = getBundle(view.locale);
+    const moved = depositPlayerToCore(world);
+    if (moved > 0) {
+      sound.emit('hub_load');
+      hud.showToast(t.msg_core_pushed);
+    } else {
+      sound.emit('ui_tick');
+    }
+    renderHudNow();
+  },
+  onHandCraft: (recipeId: string) => {
+    sound.unlock();
+    const res = handCraftRecipe(world, recipeId, config);
+    if (res.ok) {
+      sound.emit('hand_craft');
+      if (!view.reducedMotion) {
+        renderer.spawnBurst(world.player.x, world.player.y, 'spark');
+      }
+    } else {
+      sound.emit('ui_error');
+      hud.showToast(getBundle(view.locale).msg_no_materials, true);
+    }
+    renderHudNow();
+  },
+  onUseRepairKit: (buildingId?: number | null) => {
+    sound.unlock();
+    const t = getBundle(view.locale);
+    if (useRepairKit(world, buildingId)) {
+      sound.emit('repair_weld');
+      hud.showToast(t.msg_repaired);
+    } else {
+      sound.emit('ui_error');
+    }
+    renderHudNow();
+  },
+  onFireSuitBlaster: () => {
+    sound.unlock();
+    const aimX = hoverTile ? hoverTile.x + 0.5 : undefined;
+    const aimY = hoverTile ? hoverTile.y + 0.5 : undefined;
+    if (fireSuitBlaster(world, aimX, aimY)) {
+      sound.emit('suit_blaster');
+    } else {
+      sound.emit('ui_error');
+    }
+    renderHudNow();
+  },
+  onFeedBuildingFromBag: (entityId: number) => {
+    sound.unlock();
+    const loaded = loadBuildingFromPlayer(world, entityId);
+    if (loaded > 0) {
+      sound.emit('hub_load');
+    } else {
+      sound.emit('ui_error');
+      hud.showToast(getBundle(view.locale).msg_no_materials, true);
+    }
+    renderHudNow();
+  },
+  onWithdrawStorageToBag: (entityId: number) => {
+    sound.unlock();
+    const moved = withdrawFromStorageBuilding(world, entityId);
+    if (moved > 0) {
+      sound.emit('hub_load');
+    } else {
+      sound.emit('ui_error');
+    }
+    renderHudNow();
+  },
   onPlayUiTick: () => {
     sound.unlock();
     sound.emit('ui_tick');
@@ -722,13 +768,11 @@ const gamepad = new GamepadController(
   {
     onConnected: (id) => {
       const t = getBundle(view.locale);
-      const shortName = id.length > 36 ? `${id.slice(0, 33)}...` : id;
-      hud.showToast(`${t.msg_gamepad_connected}: ${shortName}`);
+      hud.showToast(`${t.msg_gamepad_connected}: ${id.slice(0, 32)}`);
     },
     onDisconnected: (id) => {
       const t = getBundle(view.locale);
-      const shortName = id.length > 36 ? `${id.slice(0, 33)}...` : id;
-      hud.showToast(`${t.msg_gamepad_disconnected}: ${shortName}`, true);
+      hud.showToast(`${t.msg_gamepad_disconnected}: ${id.slice(0, 32)}`, true);
     },
   },
   0.18
@@ -737,30 +781,57 @@ const gamepad = new GamepadController(
 function handleAudioEvents(events: SimulationAudioEvent[]): void {
   const t = getBundle(view.locale);
   for (const ev of events) {
-    if (ev.kind === 'launch') {
-      sound.emit('rocket_launch');
-      hud.showToast(t.msg_rocket_launch);
-      if (view.reducedMotion) {
-        world.rocketTimer = 0;
-      }
-      if (world.victoryAchieved) {
-        if (!victoryNotified) {
-          victoryNotified = true;
-          sound.emit('victory_fanfare');
+    switch (ev.kind) {
+      case 'launch': {
+        sound.emit('rocket_launch');
+        hud.showToast(t.msg_rocket_launch);
+        if (world.victoryAchieved) {
+          if (!victoryNotified) {
+            victoryNotified = true;
+            sound.emit('victory_fanfare');
+          }
+          if (!world.victoryDismissed) {
+            view.activeModal = 'victory';
+          }
         }
-        if (!world.victoryDismissed) {
-          view.activeModal = 'victory';
+        break;
+      }
+      case 'tech': {
+        const newlyUnlocked = world.unlockedTechs.filter((id) => !knownUnlockedTechs.has(id));
+        for (const id of newlyUnlocked) knownUnlockedTechs.add(id);
+        sound.emit('tech_unlock');
+        if (newlyUnlocked.length === 1 && t.techs[newlyUnlocked[0]]) {
+          hud.showToast(`${t.msg_tech_unlocked}: ${t.techs[newlyUnlocked[0]].name}`);
+        } else {
+          hud.showToast(t.msg_tech_unlocked);
         }
+        break;
       }
-    } else if (ev.kind === 'tech') {
-      const newlyUnlocked = world.unlockedTechs.filter((id) => !knownUnlockedTechs.has(id));
-      for (const id of newlyUnlocked) knownUnlockedTechs.add(id);
-      sound.emit('tech_unlock');
-      if (newlyUnlocked.length === 1 && t.techs[newlyUnlocked[0]]) {
-        hud.showToast(`${t.msg_tech_unlocked}: ${t.techs[newlyUnlocked[0]].name}`);
-      } else {
-        hud.showToast(t.msg_tech_unlocked);
-      }
+      case 'wave_warning':
+        sound.emit('wave_warning');
+        hud.showToast(t.msg_wave_warning, true);
+        break;
+      case 'wave_start':
+        sound.emit('wave_start');
+        hud.showToast(t.msg_wave_start, true);
+        break;
+      case 'turret_fire':
+        sound.emit('turret_fire');
+        break;
+      case 'enemy_kill':
+        sound.emit('enemy_kill');
+        break;
+      case 'player_hurt':
+        sound.emit('player_hurt');
+        break;
+      case 'core_hit':
+        sound.emit('core_hit');
+        break;
+      case 'game_over':
+        sound.emit('game_over');
+        view.activeModal = 'gameover';
+        renderHudNow();
+        break;
     }
   }
 }
@@ -771,7 +842,7 @@ function checkPowerSatisfactionNotification(): void {
   const sat = world.power.satisfaction;
   if (sat < 0.99 && !powerWarnActive) {
     const now = performance.now();
-    if (lastPowerToastMs === 0 || now - lastPowerToastMs >= 8000) {
+    if (lastPowerToastMs === 0 || now - lastPowerToastMs >= 9000) {
       powerWarnActive = true;
       lastPowerToastMs = now;
       sound.emit('power_brownout');
@@ -784,21 +855,83 @@ function checkPowerSatisfactionNotification(): void {
   }
 }
 
-function advanceSimTicks(count: number): void {
-  for (let i = 0; i < count; i++) {
-    const events = tickWorld(world, config);
-    if (events.length > 0) handleAudioEvents(events);
-  }
-  checkPowerSatisfactionNotification();
-}
-
 function showPlacementFailure(reason?: string): void {
   const t = getBundle(view.locale);
   sound.emit('ui_error');
   if (reason === 'no_materials') hud.showToast(t.msg_no_materials, true);
   else if (reason === 'locked') hud.showToast(t.msg_tech_locked, true);
   else if (reason === 'needs_ore') hud.showToast(t.msg_needs_ore, true);
-  else if (reason === 'needs_vent') hud.showToast(t.msg_needs_vent, true);
+  else if (reason === 'out_of_range') hud.showToast(t.msg_out_of_range, true);
+}
+
+function executePendingPlayerAction(): void {
+  const pending = world.player.pendingAction;
+  if (!pending) return;
+  if (!isWithinPlayerRange(world, pending.tx, pending.ty, 0.4)) return;
+
+  world.player.pendingAction = null;
+  world.player.moveTarget = null;
+
+  if (pending.kind === 'mine') {
+    const mined = mineTileManual(world, pending.tx, pending.ty);
+    if (mined) {
+      mineBeam = { tx: pending.tx, ty: pending.ty, timer: 0.28 };
+      sound.emit('mine_hit');
+      if (!view.reducedMotion) {
+        renderer.spawnBurst(pending.tx + 0.5, pending.ty + 0.5, 'mine');
+      }
+      renderHudNow();
+    }
+    return;
+  }
+
+  if (pending.kind === 'interact') {
+    const b = getBuildingAt(world, pending.tx, pending.ty);
+    if (b) {
+      view.selectedBuildingId = b.id;
+      sound.emit('ui_tick');
+      renderHudNow();
+    }
+    return;
+  }
+
+  if (pending.kind === 'build' && pending.building) {
+    const res = placeBuilding(
+      world,
+      pending.building,
+      pending.tx,
+      pending.ty,
+      pending.dir ?? toolDir,
+      config
+    );
+    if (res.ok) {
+      sound.emit('build_place');
+      if (!view.reducedMotion) {
+        renderer.spawnBurst(pending.tx + 0.5, pending.ty + 0.5, 'build');
+      }
+      renderHudNow();
+    } else {
+      showPlacementFailure(res.reason);
+    }
+  }
+}
+
+function advanceSimTicks(count: number): void {
+  const moveX =
+    (keysHeld.has('d') || keysHeld.has('arrowright') ? 1 : 0) -
+    (keysHeld.has('a') || keysHeld.has('arrowleft') ? 1 : 0);
+  const moveY =
+    (keysHeld.has('s') || keysHeld.has('arrowdown') ? 1 : 0) -
+    (keysHeld.has('w') || keysHeld.has('arrowup') ? 1 : 0);
+  const sprint = keysHeld.has('shift');
+
+  for (let i = 0; i < count; i++) {
+    stepPlayer(world, { moveX, moveY, sprint }, DT);
+    executePendingPlayerAction();
+    const events = tickWorld(world, config);
+    if (events.length > 0) handleAudioEvents(events);
+  }
+  checkPowerSatisfactionNotification();
 }
 
 function commitDragBelts(): void {
@@ -806,7 +939,13 @@ function commitDragBelts(): void {
   const tool = view.selectedTool as BuildingId;
   let placed = 0;
   let rotated = 0;
+  const freeBuild = config.free_build.value >= 1;
+
   for (const step of dragPath) {
+    if (!freeBuild && !isWithinPlayerRange(world, step.x, step.y, 1.5)) {
+      showPlacementFailure('out_of_range');
+      break;
+    }
     const existing = getBuildingAt(world, step.x, step.y);
     if (existing && isBeltType(existing.type)) {
       if (rotateBuilding(world, step.x, step.y, step.dir)) {
@@ -833,6 +972,10 @@ function commitDragBelts(): void {
 
 function dismantleAt(tx: number, ty: number): boolean {
   if (!inBounds(tx, ty)) return false;
+  if (config.free_build.value < 1 && !isWithinPlayerRange(world, tx, ty, 1.5)) {
+    showPlacementFailure('out_of_range');
+    return false;
+  }
   const target = getBuildingAt(world, tx, ty);
   if (!removeBuilding(world, tx, ty, true)) return false;
   if (target && view.selectedBuildingId === target.id) {
@@ -846,9 +989,20 @@ function dismantleAt(tx: number, ty: number): boolean {
   return true;
 }
 
-function handlePrimaryActionAt(tx: number, ty: number, discrete = false): void {
+function walkToTileAndQueue(
+  tx: number,
+  ty: number,
+  action: NonNullable<WorldState['player']['pendingAction']>
+): void {
+  camFollowPlayer = true;
+  world.player.moveTarget = { x: tx + 0.5, y: ty + 0.5 };
+  world.player.pendingAction = action;
+}
+
+function handlePrimaryActionAt(tx: number, ty: number, worldPos?: { x: number; y: number }): void {
   if (!inBounds(tx, ty)) return;
   const t = getBundle(view.locale);
+  const freeBuild = config.free_build.value >= 1;
 
   if (view.selectedTool === 'bp_copy') {
     if (!copyStart) {
@@ -884,18 +1038,6 @@ function handlePrimaryActionAt(tx: number, ty: number, discrete = false): void {
     const res = placeBlueprint(world, activeBlueprint, tx, ty, config);
     if (res.placed > 0) {
       sound.emit('bp_stamp');
-      if (!view.reducedMotion) {
-        let bursts = 0;
-        for (const e of activeBlueprint.entries) {
-          if (bursts >= 12) break;
-          const bx = tx + e.dx;
-          const by = ty + e.dy;
-          if (inBounds(bx, by) && getBuildingAt(world, bx, by)?.type === e.type) {
-            renderer.spawnBurst(bx + 0.5, by + 0.5, 'build');
-            bursts++;
-          }
-        }
-      }
     } else {
       sound.emit('ui_error');
     }
@@ -909,13 +1051,15 @@ function handlePrimaryActionAt(tx: number, ty: number, discrete = false): void {
   }
 
   if (view.selectedTool === 'mine') {
+    if (!isWithinPlayerRange(world, tx, ty, 0.5)) {
+      walkToTileAndQueue(tx, ty, { kind: 'mine', tx, ty });
+      return;
+    }
     const mined = mineTileManual(world, tx, ty);
     if (mined) {
-      mineBeam = { tx, ty, timer: 0.25 };
+      mineBeam = { tx, ty, timer: 0.28 };
       sound.emit('mine_hit');
-      if (!view.reducedMotion) {
-        renderer.spawnBurst(tx + 0.5, ty + 0.5, 'mine');
-      }
+      if (!view.reducedMotion) renderer.spawnBurst(tx + 0.5, ty + 0.5, 'mine');
       renderHudNow();
     }
     return;
@@ -924,68 +1068,82 @@ function handlePrimaryActionAt(tx: number, ty: number, discrete = false): void {
   if (view.selectedTool in BUILDINGS) {
     const bType = view.selectedTool as BuildingId;
     if (isBeltType(bType)) {
-      if (discrete) {
-        const existing = getBuildingAt(world, tx, ty);
-        if (existing && isBeltType(existing.type)) {
-          if (rotateBuilding(world, tx, ty, toolDir)) {
-            sound.emit('build_rotate');
-          }
-          renderHudNow();
-          return;
-        }
-        const check = canPlaceBuilding(world, bType, tx, ty, config);
-        if (!check.ok) {
-          if (check.reason !== 'occupied') showPlacementFailure(check.reason);
-          return;
-        }
-        const res = placeBuilding(world, bType, tx, ty, toolDir, config);
-        if (res.ok) {
-          sound.emit('build_place');
-          if (!view.reducedMotion) {
-            renderer.spawnBurst(tx + 0.5, ty + 0.5, 'build');
-          }
-          renderHudNow();
-        }
-        return;
-      }
       dragPath = [{ x: tx, y: ty, dir: toolDir }];
       return;
     }
 
-    const check = canPlaceBuilding(world, bType, tx, ty, config);
-    if (!check.ok) {
-      if (check.reason !== 'occupied') showPlacementFailure(check.reason);
+    if (!freeBuild && !isWithinPlayerRange(world, tx, ty, 0.8)) {
+      const check = canPlaceBuilding(world, bType, tx, ty, config);
+      if (!check.ok && check.reason !== 'occupied') {
+        showPlacementFailure(check.reason);
+        return;
+      }
+      walkToTileAndQueue(tx, ty, { kind: 'build', tx, ty, building: bType, dir: toolDir });
       return;
     }
+
     const res = placeBuilding(world, bType, tx, ty, toolDir, config);
     if (res.ok) {
       sound.emit('build_place');
-      if (!view.reducedMotion) {
-        renderer.spawnBurst(tx + 0.5, ty + 0.5, 'build');
-      }
+      if (!view.reducedMotion) renderer.spawnBurst(tx + 0.5, ty + 0.5, 'build');
       renderHudNow();
+    } else if (res.reason !== 'occupied') {
+      showPlacementFailure(res.reason);
     }
     return;
   }
 
-  // Cursor mode: inspect building OR mine ore manually
+  // Cursor Mode:
+  // 1. Click enemy -> fire plasma blaster!
+  const wx = worldPos?.x ?? tx + 0.5;
+  const wy = worldPos?.y ?? ty + 0.5;
+  for (let i = 0; i < world.enemies.length; i++) {
+    const e = world.enemies[i];
+    if (Math.hypot(e.x - wx, e.y - wy) <= 1.1) {
+      if (fireSuitBlaster(world, e.x, e.y)) {
+        sound.emit('suit_blaster');
+      }
+      return;
+    }
+  }
+
+  // 2. Click building -> inspect (or walk near it)
   const b = getBuildingAt(world, tx, ty);
   if (b) {
     view.selectedBuildingId = b.id;
     sound.emit('ui_tick');
-    renderHudNow();
-  } else {
-    view.selectedBuildingId = null;
-    const mined = mineTileManual(world, tx, ty);
-    if (mined) {
-      mineBeam = { tx, ty, timer: 0.25 };
-      sound.emit('mine_hit');
-      if (!view.reducedMotion) {
-        renderer.spawnBurst(tx + 0.5, ty + 0.5, 'mine');
-      }
+    if (!isWithinPlayerRange(world, tx, ty, 1.5)) {
+      camFollowPlayer = true;
+      world.player.moveTarget = { x: tx + 0.5, y: ty + 1.2 };
     }
     renderHudNow();
+    return;
   }
+
+  view.selectedBuildingId = null;
+
+  // 3. Click resource deposit -> mine manually (or walk into range & mine!)
+  const res = world.resources[tileIndex(tx, ty)];
+  if (res !== 'none') {
+    if (isWithinPlayerRange(world, tx, ty, 0.5)) {
+      const mined = mineTileManual(world, tx, ty);
+      if (mined) {
+        mineBeam = { tx, ty, timer: 0.28 };
+        sound.emit('mine_hit');
+        if (!view.reducedMotion) renderer.spawnBurst(tx + 0.5, ty + 0.5, 'mine');
+      }
+    } else {
+      walkToTileAndQueue(tx, ty, { kind: 'mine', tx, ty });
+    }
+    renderHudNow();
+    return;
+  }
+
+  // 4. Click open ground -> walk Survivor smoothly to point!
+  camFollowPlayer = true;
+  world.player.pendingAction = null;
+  world.player.moveTarget = { x: wx, y: wy };
+  renderHudNow();
 }
 
 function handleRotateAction(shiftKey: boolean): void {
@@ -1012,7 +1170,7 @@ function handleRotateAction(shiftKey: boolean): void {
 function handlePipetteAction(): void {
   if (!hoverTile) return;
   const b = getBuildingAt(world, hoverTile.x, hoverTile.y);
-  if (b && b.type !== 'orbital_hub') {
+  if (b && b.type !== 'outpost_core') {
     view.selectedTool = b.type;
     toolDir = b.dir;
     sound.emit('ui_tick');
@@ -1025,23 +1183,6 @@ function cycleHotbarCategory(delta: -1 | 1): void {
   const nextIdx =
     (Math.max(0, idx) + delta + HOTBAR_CATEGORIES.length) % HOTBAR_CATEGORIES.length;
   hudActions.onSelectCategory(HOTBAR_CATEGORIES[nextIdx].id);
-}
-
-function cycleHotbarSlot(delta: -1 | 1): void {
-  const list =
-    HOTBAR_CATEGORIES.find((c) => c.id === view.activeCategory)?.items ??
-    HOTBAR_CATEGORIES[0].items;
-  const freeBuild = config.free_build.value >= 1;
-  const unlocked = list.filter((id) => freeBuild || isBuildingUnlocked(world, id));
-  if (unlocked.length === 0) return;
-  const curIdx = unlocked.indexOf(view.selectedTool as BuildingId);
-  const nextIdx =
-    curIdx === -1
-      ? delta > 0
-        ? 0
-        : unlocked.length - 1
-      : (curIdx + delta + unlocked.length) % unlocked.length;
-  hudActions.onSelectTool(unlocked[nextIdx]);
 }
 
 function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
@@ -1057,7 +1198,7 @@ function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
   const lower = key.toLowerCase();
 
   if (key === 'Escape') {
-    if (view.activeModal !== 'none') {
+    if (view.activeModal !== 'none' && view.activeModal !== 'gameover') {
       hudActions.onOpenModal('none');
     } else if (view.selectedTool !== 'cursor') {
       view.selectedTool = 'cursor';
@@ -1073,9 +1214,9 @@ function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
     return;
   }
 
-  // Block background canvas hotkeys while a modal is open
   if (view.activeModal !== 'none') {
-    if (lower === 't' && view.activeModal === 'tech') hudActions.onOpenModal('none');
+    if (lower === 'k' && view.activeModal === 'handcraft') hudActions.onOpenModal('none');
+    else if (lower === 't' && view.activeModal === 'tech') hudActions.onOpenModal('none');
     else if (lower === 'p' && view.activeModal === 'stats') hudActions.onOpenModal('none');
     else if (lower === 'b' && view.activeModal === 'blueprints') hudActions.onOpenModal('none');
     else if (lower === 'g' && view.activeModal === 'tweak') hudActions.onOpenModal('none');
@@ -1093,66 +1234,47 @@ function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
     return;
   }
 
+  if (lower === 'c') {
+    hudActions.onPullCoreToBag();
+    return;
+  }
+  if (lower === 'k') {
+    hudActions.onOpenModal('handcraft');
+    return;
+  }
+  if (lower === 'f') {
+    hudActions.onFireSuitBlaster();
+    return;
+  }
+  if (lower === 'x') {
+    hudActions.onUseRepairKit(view.selectedBuildingId);
+    return;
+  }
+  if (lower === 'e') {
+    hudActions.onSelectTool(view.selectedTool === 'mine' ? 'cursor' : 'mine');
+    return;
+  }
   if (key === 'Alt') {
     hudActions.onToggleAltMode();
     return;
   }
-
   if (lower === 'v') {
     hudActions.onTogglePowerOverlay();
     return;
   }
-
   if (lower === 'r') {
     handleRotateAction(shiftKey);
     return;
   }
-
   if (lower === 'q') {
     handlePipetteAction();
     return;
   }
-
   if (key === 'Home') {
-    resetCamera();
-    hoverTile = { x: HUB_ORIGIN + 1, y: HUB_ORIGIN + 1 };
+    snapCameraToPlayer(1.35);
     sound.emit('ui_tick');
     return;
   }
-
-  if (lower === 'i') {
-    moveGridCursor(0, -1);
-    return;
-  }
-  if (lower === 'k') {
-    moveGridCursor(0, 1);
-    return;
-  }
-  if (lower === 'j') {
-    moveGridCursor(-1, 0);
-    return;
-  }
-  if (lower === 'l') {
-    moveGridCursor(1, 0);
-    return;
-  }
-
-  if (key === 'Enter') {
-    if (world.rocketTimer > 0) {
-      hudActions.onSkipRocketAnimation();
-      return;
-    }
-    const tile = ensureHoverTile();
-    handlePrimaryActionAt(tile.x, tile.y, true);
-    return;
-  }
-
-  if (key === 'Delete' || key === 'Backspace') {
-    const tile = ensureHoverTile();
-    dismantleAt(tile.x, tile.y);
-    return;
-  }
-
   if (key === '[') {
     cycleHotbarCategory(-1);
     return;
@@ -1161,7 +1283,6 @@ function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
     cycleHotbarCategory(1);
     return;
   }
-
   if (lower === 't') {
     hudActions.onOpenModal('tech');
     return;
@@ -1195,7 +1316,6 @@ function handleKeyPress(key: string, shiftKey = false, ctrlKey = false): void {
     return;
   }
 
-  // Hotbar keys 1..9, 0
   if (/^[0-9]$/.test(key)) {
     const slots = hud.getHotbarSlotButtons();
     const idx = key === '0' ? 9 : Number(key) - 1;
@@ -1212,7 +1332,6 @@ function getCanvasCoords(clientX: number, clientY: number): { x: number; y: numb
   };
 }
 
-// Mouse & Keyboard Bindings
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('mousedown', (e) => {
@@ -1221,22 +1340,25 @@ canvas.addEventListener('mousedown', (e) => {
 
   const pos = getCanvasCoords(e.clientX, e.clientY);
 
-  if (e.button === 1 || (e.button === 0 && keysHeld.has(' '))) {
+  if (e.button === 1) {
     isPanDown = true;
+    camFollowPlayer = false;
     panLast = { x: e.clientX, y: e.clientY };
     return;
   }
 
   if (e.button === 0 && renderer.hitTestMinimap(pos.x, pos.y, cam)) {
+    camFollowPlayer = false;
     return;
   }
 
-  const tile = renderer.screenToTile(pos.x, pos.y, viewportW, viewportH, cam);
+  const worldPos = renderer.screenToWorld(pos.x, pos.y, viewportW, viewportH, cam);
+  const tile = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
   hoverTile = tile;
 
   if (e.button === 0) {
     isLeftDown = true;
-    handlePrimaryActionAt(tile.x, tile.y, false);
+    handlePrimaryActionAt(tile.x, tile.y, worldPos);
   } else if (e.button === 2) {
     isRightDown = true;
     if (view.selectedTool !== 'cursor') {
@@ -1304,7 +1426,61 @@ window.addEventListener('mouseup', (e) => {
     commitDragBelts();
   }
   if (e.button === 2) isRightDown = false;
-  if (e.button === 1 || e.button === 0) isPanDown = false;
+  if (e.button === 1) isPanDown = false;
+});
+
+// Touch support for mobile/tablet top-down movement & building placement
+canvas.addEventListener(
+  'touchstart',
+  (e) => {
+    if (view.scene !== 'play' || view.activeModal !== 'none' || e.touches.length === 0) return;
+    e.preventDefault();
+    sound.unlock();
+    const touch = e.touches[0];
+    const pos = getCanvasCoords(touch.clientX, touch.clientY);
+    if (renderer.hitTestMinimap(pos.x, pos.y, cam)) {
+      camFollowPlayer = false;
+      return;
+    }
+    const worldPos = renderer.screenToWorld(pos.x, pos.y, viewportW, viewportH, cam);
+    const tile = { x: Math.floor(worldPos.x), y: Math.floor(worldPos.y) };
+    hoverTile = tile;
+    isLeftDown = true;
+    handlePrimaryActionAt(tile.x, tile.y, worldPos);
+  },
+  { passive: false }
+);
+
+canvas.addEventListener(
+  'touchmove',
+  (e) => {
+    if (!isLeftDown || e.touches.length === 0) return;
+    e.preventDefault();
+    const touch = e.touches[0];
+    const pos = getCanvasCoords(touch.clientX, touch.clientY);
+    const tile = renderer.screenToTile(pos.x, pos.y, viewportW, viewportH, cam);
+    hoverTile = tile;
+    if (isBeltType(view.selectedTool as BuildingId) && inBounds(tile.x, tile.y)) {
+      const last = dragPath[dragPath.length - 1];
+      if (last && (last.x !== tile.x || last.y !== tile.y)) {
+        const dx = tile.x - last.x;
+        const dy = tile.y - last.y;
+        const stepDir: Direction =
+          Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 1 : 3) : dy > 0 ? 2 : 0;
+        last.dir = stepDir;
+        toolDir = stepDir;
+        dragPath.push({ x: tile.x, y: tile.y, dir: stepDir });
+      }
+    }
+  },
+  { passive: false }
+);
+
+canvas.addEventListener('touchend', () => {
+  if (isLeftDown) {
+    isLeftDown = false;
+    commitDragBelts();
+  }
 });
 
 canvas.addEventListener(
@@ -1313,7 +1489,7 @@ canvas.addEventListener(
     if (view.scene !== 'play' || view.activeModal !== 'none') return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    cam.zoom = Math.max(0.38, Math.min(2.2, cam.zoom * factor));
+    cam.zoom = Math.max(0.55, Math.min(2.6, cam.zoom * factor));
   },
   { passive: false }
 );
@@ -1324,7 +1500,7 @@ window.addEventListener('keydown', (e) => {
   const isTextOrFormInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
   if (e.key === 'Escape') {
-    if (view.activeModal !== 'none') {
+    if (view.activeModal !== 'none' && view.activeModal !== 'gameover') {
       e.preventDefault();
       hudActions.onOpenModal('none');
       return;
@@ -1338,9 +1514,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Tab' && view.activeModal !== 'none') {
-    if (hud.handleFocusTrapTab(e.shiftKey)) {
-      e.preventDefault();
-    }
+    if (hud.handleFocusTrapTab(e.shiftKey)) e.preventDefault();
     return;
   }
 
@@ -1359,11 +1533,20 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (e.key === 'Alt') e.preventDefault();
-  if (e.key === 'Backspace' || e.key === 'Home') e.preventDefault();
+  if (e.key === 'Alt' || e.key === 'Backspace' || e.key === 'Home') e.preventDefault();
 
   if (view.activeModal === 'none') {
-    keysHeld.add(e.key.toLowerCase());
+    const low = e.key.toLowerCase();
+    keysHeld.add(low);
+    if (
+      low === 'w' ||
+      low === 'a' ||
+      low === 's' ||
+      low === 'd' ||
+      low.startsWith('arrow')
+    ) {
+      camFollowPlayer = true;
+    }
   }
 
   handleKeyPress(e.key, e.shiftKey, e.ctrlKey);
@@ -1374,10 +1557,7 @@ window.addEventListener('keyup', (e) => {
 });
 
 window.addEventListener('blur', () => {
-  keysHeld.clear();
-  isLeftDown = false;
-  isRightDown = false;
-  isPanDown = false;
+  clearPointerAndDragState();
 });
 
 function resizeCanvas(): void {
@@ -1392,7 +1572,6 @@ function resizeCanvas(): void {
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
 
-// Install deterministic automation & test hook
 installGameHook({
   getScene: () => (isFiguresScene ? 'figures' : view.scene),
   getWorld: () => world,
@@ -1410,16 +1589,15 @@ installGameHook({
   }),
   pressKey: (k) => handleKeyPress(k),
   holdKey: (k, sec) => {
-    const key = k.toLowerCase();
-    const stepDt = 1 / 60;
-    const frames = Math.max(1, Math.round(sec * 60));
-    for (let i = 0; i < frames; i++) {
-      const panSpeed = (12 / cam.zoom) * stepDt;
-      if (key === 'w' || key === 'arrowup') cam.y = Math.max(0, cam.y - panSpeed);
-      if (key === 's' || key === 'arrowdown') cam.y = Math.min(world.size, cam.y + panSpeed);
-      if (key === 'a' || key === 'arrowleft') cam.x = Math.max(0, cam.x - panSpeed);
-      if (key === 'd' || key === 'arrowright') cam.x = Math.min(world.size, cam.x + panSpeed);
-    }
+    const low = k.toLowerCase();
+    keysHeld.add(low);
+    camFollowPlayer = true;
+    const ticks = Math.max(1, Math.round(sec / DT));
+    advanceSimTicks(ticks);
+    keysHeld.delete(low);
+    cam.x = world.player.x;
+    cam.y = world.player.y;
+    renderHudNow();
   },
   stepSim: (sec) => {
     if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return;
@@ -1442,9 +1620,7 @@ function handleGamepadFrame(realDt: number): void {
 
   if (view.scene === 'title') {
     const navDelta = gp.navStepY !== 0 ? gp.navStepY : gp.navStepX;
-    if (navDelta !== 0) {
-      hud.moveContainerFocus('title', navDelta);
-    }
+    if (navDelta !== 0) hud.moveContainerFocus('title', navDelta);
     if (gp.pressed.a || gp.pressed.start) {
       sound.unlock();
       hud.activateFocusedOrDefault('title');
@@ -1453,80 +1629,23 @@ function handleGamepadFrame(realDt: number): void {
   }
 
   if (view.activeModal !== 'none') {
-    if (gp.navStepY !== 0) {
-      hud.moveContainerFocus('modal', gp.navStepY);
-    } else if (gp.navStepX !== 0) {
-      if (!hud.adjustFocusedControl(gp.navStepX)) {
-        hud.moveContainerFocus('modal', gp.navStepX);
-      }
-    }
+    if (gp.navStepY !== 0) hud.moveContainerFocus('modal', gp.navStepY);
     if (gp.pressed.a) {
       sound.unlock();
       hud.activateFocusedOrDefault('modal');
     }
-    if (gp.pressed.b || gp.pressed.start) {
+    if (gp.pressed.b && view.activeModal !== 'gameover') {
       hudActions.onOpenModal('none');
     }
     return;
   }
 
-  const panSpeed = (13 / cam.zoom) * realDt;
-  if (gp.panX !== 0) {
-    cam.x = Math.max(0, Math.min(world.size, cam.x + gp.panX * panSpeed));
-  }
-  if (gp.panY !== 0) {
-    cam.y = Math.max(0, Math.min(world.size, cam.y + gp.panY * panSpeed));
+  if (Math.abs(gp.panX) > 0.1 || Math.abs(gp.panY) > 0.1) {
+    stepPlayer(world, { moveX: gp.panX, moveY: gp.panY, sprint: false }, realDt);
+    camFollowPlayer = true;
   }
   if (Math.abs(gp.zoomDelta) > 0.05) {
-    cam.zoom = Math.max(0.38, Math.min(2.2, cam.zoom * (1 + gp.zoomDelta * realDt * 1.4)));
-  }
-
-  if (gp.cursorStepX !== 0 || gp.cursorStepY !== 0) {
-    moveGridCursor(gp.cursorStepX, gp.cursorStepY);
-  }
-
-  if (gp.pressed.a) {
-    sound.unlock();
-    if (world.rocketTimer > 0) {
-      hudActions.onSkipRocketAnimation();
-    } else {
-      const tile = ensureHoverTile();
-      handlePrimaryActionAt(tile.x, tile.y, true);
-    }
-  }
-  if (gp.pressed.b) {
-    sound.unlock();
-    if (view.selectedTool !== 'cursor') {
-      hudActions.onSelectTool('cursor');
-      dragPath = [];
-      copyStart = null;
-    } else if (hoverTile && getBuildingAt(world, hoverTile.x, hoverTile.y)) {
-      dismantleAt(hoverTile.x, hoverTile.y);
-    } else if (view.selectedBuildingId !== null) {
-      hudActions.onCloseInspector();
-    }
-  }
-  if (gp.pressed.x) {
-    sound.unlock();
-    handleRotateAction(false);
-  }
-  if (gp.pressed.y) {
-    sound.unlock();
-    handlePipetteAction();
-  }
-  if (gp.pressed.lb) {
-    sound.unlock();
-    cycleHotbarSlot(-1);
-  }
-  if (gp.pressed.rb) {
-    sound.unlock();
-    cycleHotbarSlot(1);
-  }
-  if (gp.pressed.select) {
-    hudActions.onToggleAltMode();
-  }
-  if (gp.pressed.start) {
-    hudActions.onOpenModal('help');
+    cam.zoom = Math.max(0.55, Math.min(2.6, cam.zoom * (1 + gp.zoomDelta * realDt * 1.4)));
   }
 }
 
@@ -1536,9 +1655,7 @@ function frameLoop(nowMs: number): void {
   prevTimeMs = nowMs;
 
   const latestDpr = Math.max(1, window.devicePixelRatio || 1);
-  if (latestDpr !== currentDpr) {
-    resizeCanvas();
-  }
+  if (latestDpr !== currentDpr) resizeCanvas();
   ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
 
   const renderTimeSec = view.reducedMotion ? 0.35 : nowMs / 1000;
@@ -1560,19 +1677,11 @@ function frameLoop(nowMs: number): void {
   handleGamepadFrame(realDt);
 
   if (view.scene === 'play') {
-    if (view.activeModal === 'none') {
-      const panSpeed = (13 / cam.zoom) * realDt;
-      if (keysHeld.has('w') || keysHeld.has('arrowup')) cam.y = Math.max(0, cam.y - panSpeed);
-      if (keysHeld.has('s') || keysHeld.has('arrowdown')) cam.y = Math.min(world.size, cam.y + panSpeed);
-      if (keysHeld.has('a') || keysHeld.has('arrowleft')) cam.x = Math.max(0, cam.x - panSpeed);
-      if (keysHeld.has('d') || keysHeld.has('arrowright')) cam.x = Math.min(world.size, cam.x + panSpeed);
-    }
-
     if (mineBeam && mineBeam.timer > 0) {
       mineBeam.timer = Math.max(0, mineBeam.timer - realDt);
     }
 
-    if (view.simSpeed > 0) {
+    if (view.simSpeed > 0 && view.activeModal !== 'gameover') {
       simAccumulator += realDt * view.simSpeed;
       let steps = 0;
       while (simAccumulator >= DT && steps < 12) {
@@ -1583,13 +1692,20 @@ function frameLoop(nowMs: number): void {
       if (steps === 12) simAccumulator = 0;
     }
 
+    // Smooth exponential camera follow on the Survivor
+    if (camFollowPlayer) {
+      const lerp = 1 - Math.exp(-8.5 * realDt);
+      cam.x += (world.player.x - cam.x) * lerp;
+      cam.y += (world.player.y - cam.y) * lerp;
+    }
+
     autosaveTimer += realDt;
-    if (autosaveTimer >= 30) {
+    if (autosaveTimer >= 30 && !world.gameOver) {
       autosaveTimer = 0;
       saveToStorage(world);
     }
 
-    if (nowMs - lastHudRenderMs > 250) {
+    if (nowMs - lastHudRenderMs > 220) {
       lastHudRenderMs = nowMs;
       renderHudNow();
     }
@@ -1597,22 +1713,22 @@ function frameLoop(nowMs: number): void {
 
   let activeMachines = 0;
   if (view.scene === 'play' && view.simSpeed > 0) {
-    const buildings = world.buildings;
-    for (const k in buildings) {
-      if (buildings[k].status === 'working') activeMachines++;
+    for (const k in world.buildings) {
+      if (world.buildings[k as unknown as number]?.status === 'working') {
+        activeMachines++;
+      }
     }
   }
   sound.updateAmbient(
     activeMachines,
     world.power.satisfaction,
-    view.simSpeed === 0 || view.scene !== 'play'
+    view.scene !== 'play' || view.simSpeed === 0
   );
 
   renderOpts.showAltMode = view.showAltMode;
   renderOpts.showPowerOverlay = view.showPowerOverlay;
   renderOpts.colorblind = view.colorblind;
-  renderOpts.colorblindMode =
-    view.colorblindMode === 'default' ? 'none' : view.colorblindMode;
+  renderOpts.colorblindMode = view.colorblindMode === 'default' ? 'none' : view.colorblindMode;
   renderOpts.selectedTool = view.selectedTool;
   renderOpts.toolDir = toolDir;
   renderOpts.hoverTile = hoverTile;
@@ -1621,11 +1737,16 @@ function frameLoop(nowMs: number): void {
   renderOpts.copyStart = copyStart;
   renderOpts.selectedBuildingId = view.selectedBuildingId;
   renderOpts.mineBeam = mineBeam;
-  renderOpts.simAlpha = view.simSpeed > 0 ? Math.min(1, simAccumulator / DT) : 0;
+  renderOpts.simAlpha = view.simSpeed > 0 ? simAccumulator / DT : 0;
   renderOpts.reducedMotion = view.reducedMotion;
   renderOpts.uiScale = view.uiScale;
 
-  renderer.render(ctx, viewportW, viewportH, world, cam, renderTimeSec, renderOpts);
+  const hubPreviewCam: CameraState =
+    view.scene === 'title'
+      ? { x: HUB_ORIGIN + HUB_SIZE * 0.5, y: HUB_ORIGIN + HUB_SIZE * 0.5, zoom: 1.4 }
+      : cam;
+
+  renderer.render(ctx, viewportW, viewportH, world, hubPreviewCam, renderTimeSec, renderOpts);
 
   requestAnimationFrame(frameLoop);
 }

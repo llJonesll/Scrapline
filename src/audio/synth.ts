@@ -24,7 +24,17 @@ export type AudioEventId =
   | 'power_brownout'
   | 'power_restored'
   | 'sim_pause'
-  | 'alt_mode';
+  | 'alt_mode'
+  | 'turret_fire'
+  | 'suit_blaster'
+  | 'enemy_kill'
+  | 'wave_warning'
+  | 'wave_start'
+  | 'player_hurt'
+  | 'core_hit'
+  | 'game_over'
+  | 'hand_craft'
+  | 'repair_weld';
 
 export type AudioBusId = 'master' | 'ui' | 'sfx' | 'ambient';
 
@@ -59,6 +69,16 @@ const EVENT_COOLDOWNS_MS: Record<AudioEventId, number> = {
   power_restored: 500,
   sim_pause: 60,
   alt_mode: 50,
+  turret_fire: 75,
+  suit_blaster: 90,
+  enemy_kill: 95,
+  wave_warning: 600,
+  wave_start: 600,
+  player_hurt: 220,
+  core_hit: 260,
+  game_over: 800,
+  hand_craft: 90,
+  repair_weld: 140,
 };
 
 function clamp01(v: number): number {
@@ -687,6 +707,59 @@ export class SoundEngine {
         this.scheduleTone(sfx, 'triangle', 140, 440, 0.09, 0.22, 0);
         this.scheduleTone(sfx, 'triangle', 440, 440, 0.08, 0.22, 0.1);
         this.scheduleTone(sfx, 'triangle', 659.25, 659.25, 0.08, 0.25, 0.14);
+        break;
+      }
+      case 'turret_fire': {
+        const p = this.nextPitchFactor(0.08);
+        this.scheduleTone(sfx, 'sawtooth', 320 * p, 95 * p, 0.085, 0.065, 0, 1600);
+        this.scheduleTone(sfx, 'square', 780 * p, 240 * p, 0.04, 0.035);
+        break;
+      }
+      case 'suit_blaster': {
+        const p = this.nextPitchFactor(0.05);
+        this.scheduleTone(sfx, 'triangle', 960 * p, 260 * p, 0.09, 0.085);
+        break;
+      }
+      case 'enemy_kill': {
+        const p = this.nextPitchFactor(0.07);
+        this.scheduleTone(sfx, 'sawtooth', 190 * p, 52 * p, 0.12, 0.16, 0, 950);
+        this.scheduleTone(sfx, 'triangle', 460 * p, 120 * p, 0.06, 0.1, 0.02);
+        break;
+      }
+      case 'wave_warning': {
+        this.scheduleTone(sfx, 'sawtooth', 392, 587.33, 0.09, 0.28, 0, 1200);
+        this.scheduleTone(sfx, 'sawtooth', 392, 587.33, 0.09, 0.28, 0.34, 1200);
+        break;
+      }
+      case 'wave_start': {
+        this.scheduleTone(sfx, 'sawtooth', 220, 146.83, 0.12, 0.42, 0, 850);
+        this.scheduleTone(sfx, 'triangle', 440, 293.66, 0.08, 0.38, 0.08);
+        break;
+      }
+      case 'player_hurt': {
+        this.scheduleTone(sfx, 'sawtooth', 260, 90, 0.11, 0.14, 0, 700);
+        break;
+      }
+      case 'core_hit': {
+        this.scheduleTone(sfx, 'sawtooth', 150, 58, 0.14, 0.22, 0, 620);
+        break;
+      }
+      case 'game_over': {
+        const notes = [392, 349.23, 311.13, 261.63];
+        for (let i = 0; i < notes.length; i++) {
+          this.scheduleTone(sfx, 'sawtooth', notes[i], notes[i] * 0.92, 0.11, 0.32, i * 0.14, 800);
+        }
+        break;
+      }
+      case 'hand_craft': {
+        const p = this.nextPitchFactor(0.05);
+        this.scheduleTone(sfx, 'triangle', 420 * p, 640 * p, 0.08, 0.09);
+        this.scheduleTone(sfx, 'sine', 840 * p, 840 * p, 0.05, 0.07, 0.045);
+        break;
+      }
+      case 'repair_weld': {
+        this.scheduleTone(sfx, 'triangle', 520, 880, 0.09, 0.15);
+        this.scheduleTone(sfx, 'sine', 1040, 1320, 0.05, 0.12, 0.06);
         break;
       }
     }

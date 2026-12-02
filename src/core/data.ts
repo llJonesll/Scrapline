@@ -1,7 +1,5 @@
 /**
- * Canonical game data registry and immutable simulation constants.
- * Architecture: `docs/architecture/architecture.md` (core <- game <- render/ui).
- * Game rules: `design/gdd/factory-systems.md`.
+ * Canonical game data registry and immutable simulation constants for Scrapline.
  * Threading contract: single-threaded deterministic execution only; module-level caches
  * assume synchronous main-thread/test-runner usage without concurrent workers.
  */
@@ -10,6 +8,7 @@ import rawItems from '../../data/factory_items.json';
 import rawRecipes from '../../data/factory_recipes.json';
 import rawBuildings from '../../data/factory_buildings.json';
 import rawTechs from '../../data/factory_techs.json';
+import rawEnemies from '../../data/survival_enemies.json';
 import type {
   BuildingDef,
   BuildingEntity,
@@ -17,37 +16,35 @@ import type {
   BuildingStatus,
   ConfigKnob,
   Direction,
+  EnemyDef,
+  EnemyId,
   GameConfig,
   ItemDef,
   ItemId,
   OrbitalPhaseDef,
   RecipeDef,
+  ResourceType,
   TechDef,
 } from './types';
 
-// shortcut: fixed 64x64 flat grid (4096 tiles), switch to sparse chunk map if world exceeds 128x128
-export const WORLD_SIZE = 64;
+// shortcut: fixed 96x96 flat grid (9216 tiles), switch to sparse chunk map if world exceeds 128x128
+export const WORLD_SIZE = 96;
 export const TILE_COUNT = WORLD_SIZE * WORLD_SIZE;
-export const HUB_ORIGIN = 31;
+export const HUB_ORIGIN = 46;
 export const HUB_SIZE = 3;
 export const TICK_HZ = 20;
 export const DT = 1 / TICK_HZ;
 
+export const PLAYER_INTERACT_RANGE = 7.5;
+export const CORE_TRANSFER_RANGE = 5.5;
+
 export const DIR_DX: readonly number[] = [0, 1, 0, -1];
 export const DIR_DY: readonly number[] = [-1, 0, 1, 0];
 
-/**
- * Returns the cardinal direction opposite to `dir`.
- * @example oppositeDir(1) // 3 (West)
- */
 export function oppositeDir(dir: Direction): Direction {
   return ((dir + 2) & 3) as Direction;
 }
 
-/**
- * Rotates a cardinal direction clockwise by `steps` 90-degree increments.
- * @example rotateDirCW(0, 1) // 1 (East)
- */
 export function rotateDirCW(dir: Direction, steps = 1): Direction {
   return (((dir + steps) % 4 + 4) % 4) as Direction;
 }
@@ -59,6 +56,7 @@ export const VALID_ITEM_IDS: ReadonlySet<string> = new Set(ITEM_IDS);
 export const RECIPES: Record<string, RecipeDef> = rawRecipes as Record<string, RecipeDef>;
 export const RECIPE_LIST: RecipeDef[] = Object.values(RECIPES);
 export const VALID_RECIPE_IDS: ReadonlySet<string> = new Set(Object.keys(RECIPES));
+export const HAND_CRAFT_RECIPES: RecipeDef[] = RECIPE_LIST.filter((r) => Boolean(r.hand_craftable));
 
 export const BUILDINGS: Record<BuildingId, BuildingDef> = rawBuildings as Record<
   BuildingId,
@@ -66,6 +64,10 @@ export const BUILDINGS: Record<BuildingId, BuildingDef> = rawBuildings as Record
 >;
 export const BUILDING_IDS: BuildingId[] = Object.keys(BUILDINGS) as BuildingId[];
 export const VALID_BUILDING_IDS: ReadonlySet<string> = new Set(BUILDING_IDS);
+
+export const ENEMIES: Record<EnemyId, EnemyDef> = rawEnemies as Record<EnemyId, EnemyDef>;
+export const ENEMY_IDS: EnemyId[] = Object.keys(ENEMIES) as EnemyId[];
+export const VALID_ENEMY_IDS: ReadonlySet<string> = new Set(ENEMY_IDS);
 
 export const TECHS: TechDef[] = rawTechs.techs as TechDef[];
 export const ORBITAL_PHASES: OrbitalPhaseDef[] = rawTechs.orbital_phases as OrbitalPhaseDef[];
@@ -94,10 +96,21 @@ export const RECIPES_BY_BUILDING: Readonly<Partial<Record<BuildingId, RecipeDef[
   return map;
 })();
 
-/**
- * Explicit state transition table for `BuildingEntity.status` (`design/gdd/factory-systems.md`).
- * Documents every legal operational transition across power, logistics, and production steps.
- */
+export function resourceToItemId(res: ResourceType): ItemId | null {
+  switch (res) {
+    case 'scrap_pile':
+      return 'scrap';
+    case 'iron_ore':
+      return 'iron_ore';
+    case 'coal':
+      return 'coal';
+    case 'energy_crystal':
+      return 'energy_crystal';
+    default:
+      return null;
+  }
+}
+
 export const BUILDING_STATUS_TRANSITIONS: Readonly<Record<BuildingStatus, readonly BuildingStatus[]>> = {
   idle: ['idle', 'working', 'no_power', 'input_starved', 'output_full', 'no_resource', 'unpaired'],
   working: ['working', 'idle', 'no_power', 'input_starved', 'output_full', 'no_resource', 'unpaired'],
@@ -108,9 +121,6 @@ export const BUILDING_STATUS_TRANSITIONS: Readonly<Record<BuildingStatus, readon
   unpaired: ['unpaired', 'working', 'idle'],
 };
 
-/**
- * Transitions a building's status if permitted by `BUILDING_STATUS_TRANSITIONS`.
- */
 export function transitionBuildingStatus(b: BuildingEntity, next: BuildingStatus): void {
   if (b.status === next) return;
   const allowed = BUILDING_STATUS_TRANSITIONS[b.status];
@@ -120,7 +130,6 @@ export function transitionBuildingStatus(b: BuildingEntity, next: BuildingStatus
       return;
     }
   }
-  // Fallback assignment only if an external caller forced a non-standard state
   b.status = next;
 }
 
@@ -143,6 +152,7 @@ function buildConfigObject(freezeKnobs: boolean): GameConfig {
     craft_speed_mult: cloneKnob(src.craft_speed_mult),
     power_output_mult: cloneKnob(src.power_output_mult),
     day_cycle_seconds: cloneKnob(src.day_cycle_seconds),
+    threat_mult: cloneKnob(src.threat_mult),
     free_build: cloneKnob(src.free_build),
   };
   if (freezeKnobs) {
@@ -152,41 +162,35 @@ function buildConfigObject(freezeKnobs: boolean): GameConfig {
     Object.freeze(cfg.craft_speed_mult);
     Object.freeze(cfg.power_output_mult);
     Object.freeze(cfg.day_cycle_seconds);
+    Object.freeze(cfg.threat_mult);
     Object.freeze(cfg.free_build);
     Object.freeze(cfg);
   }
   return cfg;
 }
 
-/**
- * Immutable shared default configuration for read-only simulation ticks.
- */
 export const DEFAULT_CONFIG: GameConfig = buildConfigObject(true);
 
-/**
- * Returns a fresh mutable `GameConfig` cloned from `data/config.json`.
- * @example const cfg = createDefaultConfig(); cfg.free_build.value = 1;
- */
 export function createDefaultConfig(): GameConfig {
   return buildConfigObject(false);
 }
 
-/**
- * Returns the cached recipe list for a building archetype (O(1), zero allocation).
- */
 export function getRecipesForBuilding(building: BuildingId): RecipeDef[] {
   return RECIPES_BY_BUILDING[building] ?? EMPTY_RECIPES;
 }
 
 export function isBeltType(type: BuildingId): boolean {
-  return type === 'belt_mk1' || type === 'belt_mk2' || type === 'belt_mk3';
+  return type === 'belt_mk1' || type === 'belt_mk2';
+}
+
+export function isMinerType(type: BuildingId): boolean {
+  return type === 'miner' || type === 'miner_mk2';
 }
 
 export function isProcessorType(type: BuildingId): boolean {
-  return (
-    type === 'smelter' ||
-    type === 'constructor' ||
-    type === 'foundry' ||
-    type === 'assembler'
-  );
+  return type === 'smelter' || type === 'assembler';
+}
+
+export function isAmmoItem(item: ItemId): boolean {
+  return Boolean(ITEMS[item]?.ammo_damage && ITEMS[item].ammo_damage! > 0);
 }

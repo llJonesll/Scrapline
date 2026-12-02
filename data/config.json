@@ -4,7 +4,7 @@
     "min": 1,
     "max": 999999,
     "step": 1,
-    "description": "Deterministic PRNG seed for exoplanet vein and geothermal rift generation"
+    "description": "Deterministic PRNG seed for scrap patches and mineral vein generation"
   },
   "mining_speed_mult": {
     "value": 1.0,
@@ -18,34 +18,41 @@
     "min": 0.5,
     "max": 4.0,
     "step": 0.25,
-    "description": "Global speed multiplier for belts, underground tunnels, splitters, and mergers"
+    "description": "Global speed multiplier for conveyors, underground tunnels, splitters, and mergers"
   },
   "craft_speed_mult": {
     "value": 1.0,
     "min": 0.25,
     "max": 5.0,
     "step": 0.25,
-    "description": "Global crafting speed multiplier for smelters, constructors, foundries, and assemblers"
+    "description": "Global crafting speed multiplier for smelters, assemblers, and hand-crafting"
   },
   "power_output_mult": {
     "value": 1.0,
     "min": 0.5,
     "max": 5.0,
     "step": 0.25,
-    "description": "Global power generation multiplier for RTG, coal, solar, and geothermal plants"
+    "description": "Global power generation multiplier for the Outpost Core and fuel generators"
   },
   "day_cycle_seconds": {
-    "value": 180,
+    "value": 120,
     "min": 30,
     "max": 600,
     "step": 30,
-    "description": "Full planet day/night rotation duration in simulation seconds"
+    "description": "Full sector day/dusk/night cycle duration in simulation seconds"
+  },
+  "threat_mult": {
+    "value": 1.0,
+    "min": 0.0,
+    "max": 3.0,
+    "step": 0.25,
+    "description": "Hostile night wave threat multiplier (0 = peaceful factory mode)"
   },
   "free_build": {
     "value": 0,
     "min": 0,
     "max": 1,
     "step": 1,
-    "description": "Sandbox toggle (1 = construct buildings without consuming stockpile resources)"
+    "description": "Sandbox toggle (1 = construct buildings without consuming inventory/stockpile)"
   }
 }

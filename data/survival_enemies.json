@@ -1,0 +1,35 @@
+{
+  "drone_scout": {
+    "id": "drone_scout",
+    "max_hp": 36,
+    "speed": 2.35,
+    "damage": 7,
+    "attack_cooldown": 1.1,
+    "range": 1.15,
+    "scrap_drop": 2,
+    "min_night": 1,
+    "threat_cost": 1
+  },
+  "scrap_crawler": {
+    "id": "scrap_crawler",
+    "max_hp": 78,
+    "speed": 1.55,
+    "damage": 14,
+    "attack_cooldown": 1.25,
+    "range": 1.0,
+    "scrap_drop": 4,
+    "min_night": 2,
+    "threat_cost": 2
+  },
+  "drone_heavy": {
+    "id": "drone_heavy",
+    "max_hp": 190,
+    "speed": 1.05,
+    "damage": 24,
+    "attack_cooldown": 1.5,
+    "range": 1.6,
+    "scrap_drop": 8,
+    "min_night": 3,
+    "threat_cost": 4
+  }
+}

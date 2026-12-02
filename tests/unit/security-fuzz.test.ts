@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORBITAL_PHASES, createDefaultConfig } from '../../src/core/data';
+import { ORBITAL_PHASES, WORLD_SIZE, createDefaultConfig } from '../../src/core/data';
 import {
   STARTER_BLUEPRINTS,
   decodeBlueprint,
@@ -20,8 +20,8 @@ describe('trust-boundary security & fuzz tests (save.ts & blueprints.ts)', () =>
     expect(deserializeWorld('12345').ok).toBe(false);
     expect(deserializeWorld('x'.repeat(4_000_005)).ok).toBe(false);
 
-    // Prototype pollution attempts in root, stockpile, buildings, inputBuffer, telemetry
-    const protoRoot = '{"version":1,"size":64,"__proto__":{"polluted":true}}';
+    // Prototype pollution attempts in root, stockpile, buildings, player inventory, enemies
+    const protoRoot = '{"version":2,"size":96,"__proto__":{"polluted":true}}';
     expect(deserializeWorld(protoRoot).ok).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 
@@ -32,7 +32,7 @@ describe('trust-boundary security & fuzz tests (save.ts & blueprints.ts)', () =>
     expect(deserializeWorld(protoStockpile).ok).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 
-    // Constructor key inside buildings map should be rejected, while type:"constructor" entity works
+    // Unsafe "constructor" key inside buildings map must be rejected
     const protoBuildingKey = serializeWorld(base).replace(
       '"buildings":{',
       '"buildings":{"constructor":{"type":"belt_mk1","x":1,"y":1,"dir":0,"clock":1},'
@@ -41,14 +41,22 @@ describe('trust-boundary security & fuzz tests (save.ts & blueprints.ts)', () =>
 
     const cfg = createDefaultConfig();
     cfg.free_build.value = 1;
-    const withConstructor = createWorld(601);
-    placeBuilding(withConstructor, 'constructor', 5, 5, 1, cfg);
-    expect(deserializeWorld(serializeWorld(withConstructor)).ok).toBe(true);
+    const withAssembler = createWorld(601);
+    placeBuilding(withAssembler, 'assembler', 5, 5, 1, cfg, { recipeId: 'craft_gear' });
+    expect(deserializeWorld(serializeWorld(withAssembler)).ok).toBe(true);
 
     // Invalid resources entry
     const badRes = structuredClone(baseObj);
     (badRes.resources as string[])[0] = 'lava_monster';
     expect(deserializeWorld(JSON.stringify(badRes)).ok).toBe(false);
+
+    // Invalid player & enemies payloads
+    expect(
+      deserializeWorld(JSON.stringify({ ...baseObj, player: { x: -10, y: 5, hp: 100, maxHp: 100, suitEnergy: 100, maxSuitEnergy: 100 } })).ok
+    ).toBe(false);
+    expect(
+      deserializeWorld(JSON.stringify({ ...baseObj, enemies: [{ id: 9, type: 'alien_queen', x: 5, y: 5, hp: 20 }] })).ok
+    ).toBe(false);
 
     // Invalid phaseIndex and telemetry bounds
     expect(deserializeWorld(JSON.stringify({ ...baseObj, phaseIndex: ORBITAL_PHASES.length + 1 })).ok).toBe(false);
@@ -110,24 +118,24 @@ describe('trust-boundary security & fuzz tests (save.ts & blueprints.ts)', () =>
     badIns.buildings['2'].inserterItem = 'not_an_item';
     expect(deserializeWorld(JSON.stringify(badIns)).ok).toBe(false);
 
-    // Recipe mismatch on building
+    // Recipe mismatch on building (assembler recipe on smelter)
     const badRecipe = structuredClone(obj);
-    badRecipe.buildings['4'].recipeId = 'assemble_quantum';
+    badRecipe.buildings['4'].recipeId = 'craft_defense_core';
     expect(deserializeWorld(JSON.stringify(badRecipe)).ok).toBe(false);
 
     // Grid <-> buildings mismatch: grid tile 0 where building 2 exists
     const badGridZero = structuredClone(obj);
-    badGridZero.grid[5 * 64 + 5] = 0;
+    badGridZero.grid[5 * WORLD_SIZE + 5] = 0;
     expect(deserializeWorld(JSON.stringify(badGridZero)).ok).toBe(false);
 
     // Grid tile pointing to building at wrong coordinate
     const badGridWrong = structuredClone(obj);
-    badGridWrong.grid[6 * 64 + 6] = 2;
+    badGridWrong.grid[6 * WORLD_SIZE + 6] = 2;
     expect(deserializeWorld(JSON.stringify(badGridWrong)).ok).toBe(false);
 
-    // Too many buildings (> 4096)
+    // Too many buildings (> 9216)
     const tooMany = structuredClone(obj);
-    for (let k = 10; k <= 4107; k++) {
+    for (let k = 10; k <= 9225; k++) {
       tooMany.buildings[String(k)] = {
         id: k,
         type: 'belt_mk1',
@@ -173,11 +181,11 @@ describe('trust-boundary security & fuzz tests (save.ts & blueprints.ts)', () =>
       name: 'Mismatch',
       width: 1,
       height: 1,
-      entries: [{ dx: 0, dy: 0, type: 'smelter', dir: 1, recipeId: 'assemble_quantum' }],
+      entries: [{ dx: 0, dy: 0, type: 'smelter', dir: 1, recipeId: 'craft_defense_core' }],
     };
     expect(decodeBlueprint('SLBP1:' + btoa(JSON.stringify(mismatchRecipe))).ok).toBe(false);
 
-    // Starter blueprints including 'constructor' all encode & decode cleanly
+    // Starter blueprints all encode & decode cleanly
     for (const bp of STARTER_BLUEPRINTS) {
       const res = decodeBlueprint(encodeBlueprint(bp));
       expect(res.ok).toBe(true);
